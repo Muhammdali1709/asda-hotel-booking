@@ -55,7 +55,7 @@ class QueuedNotificationSender implements CountingNotificationSender {
       try {
         await _sender.sendConfirmation(confirmation);
         _completed++;
-      } catch (failure) {
+      } catch (_) {
         continue;
       }
     }

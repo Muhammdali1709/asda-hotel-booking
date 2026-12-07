@@ -6,6 +6,7 @@ import 'domain.dart';
 
 const noOverlapConstraint = 'reservations_no_overlap';
 const exclusionViolation = '23P01';
+
 const deadlockDetected = '40P01';
 
 const confirmedOverlaps =
@@ -17,6 +18,7 @@ class PostgresReservationStore implements ReservationStore {
 
   final Session _db;
   final List<Room> _rooms;
+
   final Map<Reservation, ReservationStatus> _loaded = {};
 
   @override
@@ -38,38 +40,47 @@ class PostgresReservationStore implements ReservationStore {
 
   @override
   Future<void> save(Reservation reservation) async {
-    for (var attempt = 1; ; attempt++) {
-      await _db.execute('SAVEPOINT save_reservation');
-      try {
-        await _db.execute(
-          Sql.named(
-            'INSERT INTO reservations '
-            'VALUES (@id, @name, @email, @room, @checkIn:date, @checkOut:date, @status)',
-          ),
-          parameters: {
-            'id': reservation.id,
-            'name': reservation.guest.name,
-            'email': reservation.guest.email,
-            'room': reservation.room.number,
-            'checkIn': reservation.stay.checkIn,
-            'checkOut': reservation.stay.checkOut,
-            'status': statusName(reservation.status),
-          },
-        );
-        await _db.execute('RELEASE SAVEPOINT save_reservation');
-        return;
-      } on ServerException catch (error) {
-        await _db.execute('ROLLBACK TO SAVEPOINT save_reservation');
-        if (error.code == exclusionViolation &&
-            error.constraintName == noOverlapConstraint) {
-          throw OverlapRejected(
-            '${reservation.room.number} already has a confirmed reservation for these nights.',
-          );
-        }
-        if (error.code == deadlockDetected && attempt == 1) continue;
-        rethrow;
-      }
+    try {
+      await _insert(reservation);
+    } on ServerException catch (error) {
+      if (error.code != deadlockDetected) rethrow;
+
+      await _insert(reservation);
     }
+  }
+
+  Future<void> _insert(Reservation reservation) async {
+    await _db.execute('SAVEPOINT save_reservation');
+    try {
+      await _db.execute(
+        Sql.named(
+          'INSERT INTO reservations '
+          'VALUES (@id, @name, @email, @room, @checkIn:date, @checkOut:date, @status)',
+        ),
+        parameters: {
+          'id': reservation.id,
+          'name': reservation.guest.name,
+          'email': reservation.guest.email,
+          'room': reservation.room.number,
+          'checkIn': reservation.stay.checkIn,
+          'checkOut': reservation.stay.checkOut,
+          'status': statusName(reservation.status),
+        },
+      );
+    } on ServerException catch (error) {
+      if (error.code == exclusionViolation &&
+          error.constraintName == noOverlapConstraint) {
+        await _db.execute('ROLLBACK TO SAVEPOINT save_reservation');
+        throw OverlapRejected(
+          '${reservation.room.number} already has a confirmed reservation for these nights.',
+        );
+      }
+      if (error.code == deadlockDetected) {
+        await _db.execute('ROLLBACK TO SAVEPOINT save_reservation');
+      }
+      rethrow;
+    }
+    await _db.execute('RELEASE SAVEPOINT save_reservation');
   }
 
   @override

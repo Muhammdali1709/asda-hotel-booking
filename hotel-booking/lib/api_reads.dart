@@ -21,9 +21,9 @@ typedef ReadWork = Future<ReadAnswer> Function(
 );
 
 const cookieName = 'hotel-wrote-at';
-const readFromHeader = 'hotel-read-from';
 
 const _latestMs = 8640000000000000;
+
 final _wholeMs = RegExp(r'^[0-9]{1,16}$');
 
 String? _cookieValue(Request request, String name) {
@@ -35,9 +35,6 @@ String? _cookieValue(Request request, String name) {
   }
   return null;
 }
-
-Response answered(ReadAnswer read) =>
-    read.answer.change(headers: {readFromHeader: read.from.name});
 
 class ReadYourWrites {
   ReadYourWrites(this._now, this.window);

@@ -9,8 +9,10 @@ List<Use> importsOf(String module) {
   for (final entity in Directory('lib/$module').listSync(recursive: true)) {
     if (entity is! File || !entity.path.endsWith('.dart')) continue;
     final file = entity.path.replaceAll(r'\', '/');
-    final imports = RegExp(r"^import '([^']+)'", multiLine: true);
-    for (final match in imports.allMatches(entity.readAsStringSync())) {
+    for (final match in RegExp(
+      r"^import '([^']+)'",
+      multiLine: true,
+    ).allMatches(entity.readAsStringSync())) {
       final target = match[1]!;
       final ours = target.startsWith('package:hotel_booking/');
       if (!ours && target.contains(':')) continue;
@@ -22,7 +24,7 @@ List<Use> importsOf(String module) {
         file: file,
         import: target,
         module: parts[1],
-        internal: parts.length > 3 && parts[2] == 'src',
+        internal: parts[2] == 'src',
       ));
     }
   }

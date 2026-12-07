@@ -1,9 +1,12 @@
 import 'dart:async';
 
 import 'package:hotel_booking/notifications/notifications.dart';
+import 'package:hotel_booking/payments/payments.dart';
 import 'package:hotel_booking/rooms/rooms.dart';
 
 import 'domain.dart';
+
+const depositPerNightCents = 120 * 100;
 
 class OverlapRejected implements Exception {
   OverlapRejected(this.message);
@@ -17,9 +20,9 @@ class OverlapRejected implements Exception {
 abstract interface class ReservationStore {
   FutureOr<int> get count;
 
-  FutureOr<String> nextReservationId();
-
   FutureOr<bool> hasOverlap(Room room, DateRange stay);
+
+  FutureOr<String> nextReservationId();
 
   FutureOr<void> save(Reservation reservation);
 
@@ -48,12 +51,14 @@ class BookingService {
   BookingService(
     this.rooms,
     this.store,
+    this.payments,
     this.notifications, {
     this.slowStep = Duration.zero,
   });
 
   final List<Room> rooms;
   final ReservationStore store;
+  final PaymentService payments;
   final NotificationSender notifications;
   final Duration slowStep;
 
@@ -74,6 +79,16 @@ class BookingService {
       room,
       stay,
     );
+
+    final paid = await payments.takeDeposit(
+      reservation.id,
+      guest.email,
+      depositPerNightCents * stay.nights(),
+    );
+    if (paid == PaymentStatus.declined) return BookingResult('DepositDeclined');
+    if (paid == PaymentStatus.unavailable) {
+      return BookingResult('PaymentsUnavailable');
+    }
     try {
       await store.save(reservation);
     } on OverlapRejected {
@@ -95,9 +110,9 @@ class BookingService {
     return BookingResult('Accepted', reservation.id);
   }
 
-  Future<Reservation?> findReservation(String reservationId) async =>
-      await store.find(reservationId);
-
   Future<bool> cancel(String reservationId) async =>
       (await store.find(reservationId))?.cancel() ?? false;
+
+  Future<Reservation?> findReservation(String reservationId) async =>
+      store.find(reservationId);
 }

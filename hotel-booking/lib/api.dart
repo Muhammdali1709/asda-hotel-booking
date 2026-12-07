@@ -4,8 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
-
+import 'package:crypto/crypto.dart' show md5;
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -52,15 +51,15 @@ class CountingReservationStore implements ReservationStore {
   }
 
   @override
-  FutureOr<String> nextReservationId() {
-    _stats.databaseQueries++;
-    return _store.nextReservationId();
-  }
-
-  @override
   FutureOr<bool> hasOverlap(Room room, DateRange stay) {
     _stats.databaseQueries++;
     return _store.hasOverlap(room, stay);
+  }
+
+  @override
+  FutureOr<String> nextReservationId() {
+    _stats.databaseQueries++;
+    return _store.nextReservationId();
   }
 
   @override
@@ -94,15 +93,6 @@ Response problem(int status, String title, String detail) => Response(
   headers: {'content-type': 'application/problem+json'},
 );
 
-DateTime? parseDate(Object? text) {
-  if (text is! String ||
-      !RegExp(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$').hasMatch(text)) {
-    return null;
-  }
-  final day = DateTime.tryParse('${text}T00:00:00Z');
-  return day != null && day.toIso8601String().startsWith(text) ? day : null;
-}
-
 String requestHash(
   String guestName,
   String guestEmail,
@@ -114,6 +104,15 @@ String requestHash(
       utf8.encode([guestName, guestEmail, room, checkIn, checkOut].join('|')),
     )
     .toString();
+
+DateTime? parseDate(Object? text) {
+  if (text is! String ||
+      !RegExp(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$').hasMatch(text)) {
+    return null;
+  }
+  final day = DateTime.tryParse('${text}T00:00:00Z');
+  return day != null && day.toIso8601String().startsWith(text) ? day : null;
+}
 
 Response toHttp(BookingResult result) {
   if (result.outcome == 'Accepted') {
@@ -130,8 +129,28 @@ Response toHttp(BookingResult result) {
       'The room is booked for at least one night of this stay.',
     );
   }
+
+  if (result.outcome == 'DepositDeclined') {
+    return problem(
+      402,
+      'DepositDeclined',
+      'The deposit for this stay could not be taken.',
+    );
+  }
+  if (result.outcome == 'PaymentsUnavailable') {
+    return problem(
+      503,
+      'NotBooked',
+      'The payments database did not answer, so nothing was booked.',
+    );
+  }
   return problem(400, 'InvalidDates', 'checkOut must be after checkIn.');
 }
+
+const readFromHeader = 'Hotel-Read-From';
+
+Response answered(ReadAnswer read) =>
+    read.answer.change(headers: {readFromHeader: read.from.name});
 
 String day(DateTime date) => date.toIso8601String().substring(0, 10);
 
@@ -154,16 +173,15 @@ Handler createApi(
   });
 
   router.get('/stats', (Request request) {
-    final counts = notificationCounts?.call();
-    return json(200, {
-      ...stats.toJson(),
-      if (counts != null) ...{
-        'notificationsAccepted': counts.accepted,
-        'notificationsRejected': counts.rejected,
-        'notificationsCompleted': counts.completed,
-        'notificationsQueued': counts.queued,
-      },
-    });
+    final counted = stats.toJson();
+    final queue = notificationCounts?.call();
+    if (queue != null) {
+      counted['notificationsAccepted'] = queue.accepted;
+      counted['notificationsRejected'] = queue.rejected;
+      counted['notificationsCompleted'] = queue.completed;
+      counted['notificationsQueued'] = queue.queued;
+    }
+    return json(200, counted);
   });
 
   router.get('/rooms/availability', (Request request) async {
@@ -194,18 +212,19 @@ Handler createApi(
       final rest =
           free.where((room) => room.number.compareTo(after) > 0).toList()
             ..sort((a, b) => a.number.compareTo(b.number));
-      final page = rest.take(limit).toList();
+      final shown = rest.take(limit).toList();
       return json(200, {
         'checkIn': query['checkIn'],
         'checkOut': query['checkOut'],
         'rooms': [
-          for (final room in page) {'number': room.number, 'type': room.type},
+          for (final room in shown) {'number': room.number, 'type': room.type},
         ],
-        'next': rest.length > page.length ? page.last.number : null,
+        'next': rest.length > shown.length ? shown.last.number : null,
       });
     }
 
     stats.searches++;
+
     final key = await cache.key(query['checkIn']!, query['checkOut']!);
     final cached = await cache.get(key);
     if (cached != null) {
@@ -216,6 +235,7 @@ Handler createApi(
       );
     }
     stats.cacheMisses++;
+
     return answered(
       await reads(ownWrites.choose(request), (service) async {
         final free = await service.findFreeRooms(stay);
@@ -277,6 +297,7 @@ Handler createApi(
       body['guestEmail'] as String,
     );
     final stay = DateRange(checkIn, checkOut);
+
     final key = request.headers['idempotency-key'];
     final hash = requestHash(
       body['guestName'] as String,
@@ -298,6 +319,7 @@ Handler createApi(
             'This key was used for a different request.',
           );
         }
+
         return toHttp(BookingResult('Accepted', claim.storedReservationId));
       }
 
@@ -317,17 +339,11 @@ Handler createApi(
   });
 
   router.delete('/reservations/<id>', (Request request, String id) async {
-    final answer = await unitOfWork((service, keys) async {
-      final cancelled = await service.cancel(id);
-      if (!cancelled) {
-        return problem(
-          404,
-          'NotFound',
-          'There is no confirmed reservation $id.',
-        );
-      }
-      return Response(204);
-    });
+    final answer = await unitOfWork(
+      (service, _) async => await service.cancel(id)
+          ? Response(204)
+          : problem(404, 'NotFound', 'There is no confirmed reservation $id.'),
+    );
     if (answer.statusCode == 204) {
       await cache.invalidate();
       return ownWrites.remember(answer);

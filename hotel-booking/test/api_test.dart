@@ -8,6 +8,7 @@ import 'package:hotel_booking/api_retry.dart';
 import 'package:hotel_booking/notifications/notifications.dart';
 import 'package:hotel_booking/notifications/src/email.dart';
 import 'package:hotel_booking/notifications/src/queued.dart';
+import 'package:hotel_booking/payments/src/in_memory.dart';
 import 'package:hotel_booking/reservations/reservations.dart';
 import 'package:hotel_booking/reservations/src/idempotency_store.dart';
 import 'package:hotel_booking/reservations/src/store.dart';
@@ -31,7 +32,6 @@ const omar = {
   'checkIn': '2026-11-13',
   'checkOut': '2026-11-15',
 };
-
 const bothFree =
     '{"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R7","type":"Standard"},{"number":"R8","type":"Deluxe"}],"next":null}';
 const onlyR8 =
@@ -54,40 +54,22 @@ class InMemoryKeyValueStore implements KeyValueStore {
   }
 }
 
-Handler newApp() {
-  final stats = Stats();
-  final store = CountingReservationStore(InMemoryReservationStore(), stats);
-  final service = BookingService(rooms, store, EmailNotificationSender());
-  final keys = InMemoryIdempotencyStore();
-  Future<Response> unitOfWork(
-    FutureOr<Response> Function(BookingService service, IdempotencyStore keys)
-    work,
-  ) async => work(service, keys);
-  Future<ReadAnswer> reads(
-    ReadFrom wanted,
-    FutureOr<Response> Function(BookingService service) work,
-  ) async => ReadAnswer(await work(service), wanted);
-  return createApi(
-    rooms,
-    unitOfWork,
-    reads,
-    ReadYourWrites(DateTime.now, const Duration(seconds: 5)),
-    stats,
-    AvailabilityCache(InMemoryKeyValueStore()),
-  );
-}
+Handler newApp() => newAppWithStore().handler;
 
 ({Handler handler, InMemoryReservationStore store}) newAppWithStore({
   Duration slowStep = Duration.zero,
   bool replicaIsBehind = false,
   DateTime Function()? now,
+  InMemoryPaymentService? payments,
 }) {
   final stats = Stats();
   final rows = InMemoryReservationStore();
   final store = CountingReservationStore(rows, stats);
+  final accounts = payments ?? InMemoryPaymentService(startingBalances);
   final service = BookingService(
     rooms,
     store,
+    accounts,
     EmailNotificationSender(),
     slowStep: slowStep,
   );
@@ -95,14 +77,18 @@ Handler newApp() {
       ? BookingService(
           rooms,
           CountingReservationStore(InMemoryReservationStore(), stats),
+          accounts,
           EmailNotificationSender(),
         )
       : service;
+
   final keys = InMemoryIdempotencyStore();
+
   Future<Response> unitOfWork(
     FutureOr<Response> Function(BookingService service, IdempotencyStore keys)
     work,
   ) async => work(service, keys);
+
   Future<ReadAnswer> reads(
     ReadFrom wanted,
     FutureOr<Response> Function(BookingService service) work,
@@ -123,28 +109,6 @@ Handler newApp() {
   );
 }
 
-({DateTime Function() now, void Function(Duration by) move}) testClock() {
-  var time = DateTime.utc(2026, 11, 12, 9);
-  return (now: () => time, move: (by) => time = time.add(by));
-}
-
-Future<Response> read(Handler app, String path, {Response? after}) {
-  final cookie = after?.headers['set-cookie'];
-  return send(app, 'GET', path, null, {
-    if (cookie != null) 'cookie': cookie.split(';').first,
-  });
-}
-
-String? answeredBy(Response response) => response.headers[readFromHeader];
-
-Confirmation aConfirmation(int number) => Confirmation(
-  'R${101 + number}',
-  'guest$number@example.com',
-  'R7',
-  DateTime.utc(2026, 12, 1),
-  DateTime.utc(2026, 12, 2),
-);
-
 Future<Response> send(
   Handler app,
   String method,
@@ -159,9 +123,6 @@ Future<Response> send(
     headers: {'content-type': 'application/json', ...headers},
   ),
 );
-
-Future<Response> booking(Handler app, String key, Object body) =>
-    send(app, 'POST', '/reservations', body, {'Idempotency-Key': key});
 
 void main() {
   test('search answers 200 with the free rooms', () async {
@@ -279,6 +240,14 @@ void main() {
     expect(store.countConfirmed(rooms[0], stay), 1);
   });
 
+  Confirmation aConfirmation(int number) => Confirmation(
+    'R$number',
+    'g$number@example.com',
+    'R7',
+    DateTime.utc(2026, 12, 1),
+    DateTime.utc(2026, 12, 2),
+  );
+
   test('a booking does not wait for a slow confirmation', () async {
     final slow = EmailNotificationSender(sendSeconds: 1);
     final notifications = QueuedNotificationSender(
@@ -328,6 +297,7 @@ void main() {
       greaterThan(0),
       reason: 'and the bound really did refuse some',
     );
+
     final inFlight = counts.accepted - counts.completed - counts.queued;
     expect(
       inFlight,
@@ -357,6 +327,9 @@ void main() {
     expect(slow.sent, 10);
   });
 
+  Future<Response> booking(Handler app, String key, Object body) =>
+      send(app, 'POST', '/reservations', body, {'Idempotency-Key': key});
+
   test(
     'the same key twice makes one booking and returns the same id',
     () async {
@@ -372,10 +345,10 @@ void main() {
     },
   );
 
-  test('the same key on a different request answers 422', () async {
+  test('the same key with a different request is refused', () async {
     final app = newAppWithStore();
+    await booking(app.handler, 'k-7f3a', maya);
 
-    expect((await booking(app.handler, 'k-7f3a', maya)).statusCode, 201);
     final reused = await booking(app.handler, 'k-7f3a', {
       ...maya,
       'room': 'R8',
@@ -386,24 +359,30 @@ void main() {
       jsonDecode(await reused.readAsString())['title'],
       'IdempotencyKeyReused',
     );
-    expect(app.store.count, 1);
+    expect(app.store.count, 1, reason: 'and no second booking was made');
   });
 
   test('two different keys make two bookings', () async {
     final app = newAppWithStore();
 
-    final first = await booking(app.handler, 'k-1', maya);
-    final second = await booking(app.handler, 'k-2', {...maya, 'room': 'R8'});
+    final first = await booking(app.handler, 'k-7f3a', maya);
+    final second = await booking(app.handler, 'k-9b21', {
+      ...omar,
+      'room': 'R8',
+      'checkIn': '2026-11-12',
+      'checkOut': '2026-11-14',
+    });
 
     expect(first.statusCode, 201);
     expect(second.statusCode, 201);
-    expect(app.store.count, 2);
+    expect(app.store.count, 2, reason: 'two intentions, two bookings');
   });
 
   test('the retry helper stops at its deadline', () async {
     var attempts = 0;
     var slept = 0;
     var clock = 0;
+
     void sleep(int milliseconds) {
       slept += milliseconds;
       clock += milliseconds;
@@ -463,20 +442,34 @@ void main() {
     expect(slept, 300, reason: '100 + 200, and then it stopped');
   });
 
-  test('a booking can be read back', () async {
-    final app = newAppWithStore();
-    await send(app.handler, 'POST', '/reservations', maya);
+  ({DateTime Function() now, void Function(Duration by) move}) testClock() {
+    var time = DateTime.utc(2026, 11, 12, 9);
+    return (now: () => time, move: (by) => time = time.add(by));
+  }
 
-    final page = await send(app.handler, 'GET', '/reservations/R101');
-    expect(page.statusCode, 200);
+  Future<Response> read(Handler app, String path, {Response? after}) {
+    final cookie = after?.headers['set-cookie'];
+    return send(app, 'GET', path, null, {
+      if (cookie != null) 'cookie': cookie.split(';').first,
+    });
+  }
+
+  String? answeredBy(Response response) => response.headers[readFromHeader];
+
+  test('a booking can be read back', () async {
+    final app = newApp();
+    await send(app, 'POST', '/reservations', maya);
+
+    final found = await send(app, 'GET', '/reservations/R101');
+    expect(found.statusCode, 200);
     expect(
-      await page.readAsString(),
+      await found.readAsString(),
       '{"id":"R101","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","status":"Confirmed"}',
     );
-    expect(
-      (await send(app.handler, 'GET', '/reservations/R999')).statusCode,
-      404,
-    );
+
+    final missing = await send(app, 'GET', '/reservations/R999');
+    expect(missing.statusCode, 404);
+    expect(jsonDecode(await missing.readAsString())['title'], 'NotFound');
   });
 
   test('a guest sees her own booking while the replica is behind', () async {
@@ -518,6 +511,44 @@ void main() {
     expect(
       answeredBy(await read(app.handler, '/reservations/R101', after: booked)),
       'replica',
+    );
+  });
+
+  test('a booking takes the deposit', () async {
+    final payments = InMemoryPaymentService(startingBalances);
+    final app = newAppWithStore(payments: payments);
+
+    final booked = await send(app.handler, 'POST', '/reservations', maya);
+
+    expect(booked.statusCode, 201);
+    expect(payments.taken, {'R101': 240 * 100});
+    expect(
+      payments.balances['maya@example.com'],
+      260 * 100,
+      reason: '500 - 240',
+    );
+  });
+
+  test('a declined deposit books nothing', () async {
+    final payments = InMemoryPaymentService(startingBalances);
+    final app = newAppWithStore(payments: payments);
+
+    final refused = await send(app.handler, 'POST', '/reservations', {
+      ...maya,
+      'guestName': 'Ali',
+      'guestEmail': 'ali@example.com',
+    });
+
+    expect(refused.statusCode, 402);
+    expect(
+      jsonDecode(await refused.readAsString())['title'],
+      'DepositDeclined',
+    );
+    expect(app.store.count, 0, reason: 'no booking was saved');
+    expect(
+      payments.balances['ali@example.com'],
+      100 * 100,
+      reason: 'and no money was taken',
     );
   });
 }

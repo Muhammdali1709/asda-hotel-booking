@@ -3,9 +3,13 @@ import 'dart:io';
 
 import 'package:hotel_booking/api.dart';
 import 'package:hotel_booking/api_cache.dart';
+import 'package:hotel_booking/api_commit.dart'
+    show Outcome, PostgresDecisionLog, PostgresParticipant, TwoPhaseCommit;
 import 'package:hotel_booking/api_reads.dart';
 import 'package:hotel_booking/notifications/src/email.dart';
 import 'package:hotel_booking/notifications/src/queued.dart';
+import 'package:hotel_booking/payments/src/in_memory.dart';
+import 'package:hotel_booking/payments/src/postgres.dart';
 import 'package:hotel_booking/reservations/reservations.dart';
 import 'package:hotel_booking/reservations/src/postgres_idempotency_store.dart';
 import 'package:hotel_booking/reservations/src/postgres_store.dart';
@@ -14,7 +18,15 @@ import 'package:hotel_booking/rooms/rooms.dart';
 import 'package:hotel_booking/rooms/src/catalog.dart';
 import 'package:hotel_booking/rooms/src/postgres_catalog.dart';
 import 'package:postgres/postgres.dart'
-    show Endpoint, PgException, Pool, PoolSettings, Session, SslMode;
+    show
+        Connection,
+        ConnectionSettings,
+        Endpoint,
+        PgException,
+        Pool,
+        PoolSettings,
+        Session,
+        SslMode;
 import 'package:redis/redis.dart' show RedisConnection;
 import 'package:shelf/shelf.dart' show Response;
 import 'package:shelf/shelf_io.dart';
@@ -46,66 +58,25 @@ Future<void> main(List<String> args) async {
   }
 }
 
-bool cameFromPostgres(Object error) =>
-    error is PgException ||
-    error is SocketException ||
-    error is TimeoutException;
-
 Future<void> runApi() async {
   final port = int.parse(Platform.environment['HOTEL_DB_PORT'] ?? '5432');
-  final pool = Pool.withEndpoints([
-    Endpoint(
-      host: 'localhost',
-      port: port,
-      database: 'hotel',
-      username: 'hotel',
-      password: 'hotel',
-    ),
-  ], settings: PoolSettings(sslMode: SslMode.disable));
-  final rooms = await PostgresRoomCatalog(pool).all();
-  final email = EmailNotificationSender(
-    sendSeconds: double.parse(
-      Platform.environment['HOTEL_EMAIL_SECONDS'] ?? '0',
-    ),
-  );
-  final notifications = QueuedNotificationSender(
-    email,
-    capacity: int.parse(Platform.environment['HOTEL_QUEUE_CAPACITY'] ?? '10'),
-    workers: int.parse(Platform.environment['HOTEL_WORKERS'] ?? '1'),
-  );
-  final stats = Stats();
-  final redisPort = int.parse(
-    Platform.environment['HOTEL_REDIS_PORT'] ?? '6379',
-  );
-  final redis = await RedisConnection().connect('localhost', redisPort);
-  final cache = AvailabilityCache(RedisKeyValueStore(redis));
-  final slowStep = Duration(
-    milliseconds:
-        (double.parse(Platform.environment['HOTEL_SLOW_STEP'] ?? '0') * 1000)
-            .round(),
+  final hotel = Endpoint(
+    host: 'localhost',
+    port: port,
+    database: 'hotel',
+    username: 'hotel',
+    password: 'hotel',
   );
 
-  Future<Response> unitOfWork(
-    FutureOr<Response> Function(BookingService service, IdempotencyStore keys)
-    work,
-  ) => pool.runTx((transaction) async {
-    final store = PostgresReservationStore(transaction, rooms);
-    final keys = PostgresIdempotencyStore(transaction);
-    final answer = await work(
-      BookingService(
-        rooms,
-        CountingReservationStore(store, stats),
-        notifications,
-        slowStep: slowStep,
-      ),
-      keys,
-    );
-    await store.saveChanges();
-    if (answer.statusCode < 200 || answer.statusCode >= 300) {
-      await transaction.rollback();
-    }
-    return answer;
-  });
+  const statementLimit = Duration(days: 1);
+  final pool = Pool.withEndpoints(
+    [hotel],
+    settings: PoolSettings(
+      sslMode: SslMode.disable,
+      queryTimeout: statementLimit,
+    ),
+  );
+  final rooms = await PostgresRoomCatalog(pool).all();
 
   final replicaPort = int.parse(
     Platform.environment['HOTEL_REPLICA_PORT'] ?? '5433',
@@ -125,6 +96,7 @@ Future<void> runApi() async {
       connectTimeout: const Duration(seconds: 1),
     ),
   );
+
   final ownWrites = ReadYourWrites(
     DateTime.now,
     Duration(
@@ -133,6 +105,120 @@ Future<void> runApi() async {
       ),
     ),
   );
+
+  final email = EmailNotificationSender(
+    sendSeconds: double.parse(
+      Platform.environment['HOTEL_EMAIL_SECONDS'] ?? '0',
+    ),
+  );
+  final notifications = QueuedNotificationSender(
+    email,
+    capacity: int.parse(Platform.environment['HOTEL_QUEUE_CAPACITY'] ?? '10'),
+    workers: int.parse(Platform.environment['HOTEL_WORKERS'] ?? '1'),
+  );
+  final stats = Stats();
+  final redisPort = int.parse(
+    Platform.environment['HOTEL_REDIS_PORT'] ?? '6379',
+  );
+
+  final redis = await RedisConnection().connect('localhost', redisPort);
+  final cache = AvailabilityCache(RedisKeyValueStore(redis));
+
+  final slowStep = Duration(
+    milliseconds:
+        (double.parse(Platform.environment['HOTEL_SLOW_STEP'] ?? '0') * 1000)
+            .round(),
+  );
+
+  final paymentsDatabase = Endpoint(
+    host: 'localhost',
+    port: int.parse(Platform.environment['HOTEL_PAYMENTS_PORT'] ?? '5434'),
+    database: 'payments',
+    username: 'hotel',
+    password: 'hotel',
+  );
+  Future<Connection> payments() => Connection.open(
+    paymentsDatabase,
+    settings: const ConnectionSettings(
+      sslMode: SslMode.disable,
+      connectTimeout: Duration(seconds: 2),
+      queryTimeout: statementLimit,
+    ),
+  );
+
+  Future<Connection> hotelCommits() => Connection.open(
+    hotel,
+    settings: const ConnectionSettings(
+      sslMode: SslMode.disable,
+      queryTimeout: statementLimit,
+    ),
+  );
+  final paymentsCommits = payments;
+
+  void betweenPhases(String transaction) {
+    if (Platform.environment['HOTEL_CRASH_BETWEEN_PHASES'] == '1') {
+      print(
+        'HOTEL_CRASH_BETWEEN_PHASES: booking-$transaction and payment-$transaction are '
+        'prepared and the decision is written; stopping before either database is told.',
+      );
+      exit(1);
+    }
+  }
+
+  final coordinator = TwoPhaseCommit(
+    PostgresDecisionLog(hotelCommits),
+    betweenPhases,
+  );
+
+  Future<Response> unitOfWork(
+    FutureOr<Response> Function(BookingService service, IdempotencyStore keys)
+    work,
+  ) async {
+    final deposits = PostgresPaymentService(payments);
+    try {
+      return await pool.runTx((transaction) async {
+        final store = PostgresReservationStore(transaction, rooms);
+        final keys = PostgresIdempotencyStore(transaction);
+        final answer = await work(
+          BookingService(
+            rooms,
+            CountingReservationStore(store, stats),
+            deposits,
+            notifications,
+            slowStep: slowStep,
+          ),
+          keys,
+        );
+        await store.saveChanges();
+        if (answer.statusCode < 200 || answer.statusCode >= 300) {
+          await transaction.rollback();
+          return answer;
+        }
+        final takenFor = deposits.takenFor;
+
+        if (takenFor == null) return answer;
+
+        final outcome = await coordinator.commit(takenFor, [
+          PostgresParticipant('booking', transaction, hotelCommits),
+          PostgresParticipant('payment', deposits.transaction, paymentsCommits),
+        ]);
+
+        if (outcome == Outcome.aborted) throw const NothingBooked();
+
+        return answer;
+      });
+    } on NothingBooked {
+      return problem(
+        503,
+        'NotBooked',
+        'The two databases could not both promise to commit, so nothing was booked.',
+      );
+    } finally {
+      await deposits.close();
+    }
+  }
+
+  final readsTakeNoDeposits = InMemoryPaymentService({});
 
   Future<Response> readOn(
     Session database,
@@ -144,6 +230,7 @@ Future<void> runApi() async {
         PostgresReservationStore(database, rooms),
         stats,
       ),
+      readsTakeNoDeposits,
       notifications,
     ),
   );
@@ -167,13 +254,13 @@ Future<void> runApi() async {
   }
 
   final apiPort = int.parse(Platform.environment['HOTEL_PORT'] ?? '5080');
+
   ProcessSignal.sigint.watch().listen((_) async {
     print('Draining the notification queue...');
     await notifications.close(drain: true);
     final left = notifications.counts();
     print(
-      'Notification worker stopped. '
-      'accepted=${left.accepted} completed=${left.completed} queued=${left.queued}',
+      'Notification worker stopped. accepted=${left.accepted} completed=${left.completed} queued=${left.queued}',
     );
     exit(0);
   });
@@ -197,7 +284,12 @@ Future<void> runApi() async {
 Future<void> runDemo() async {
   final store = InMemoryReservationStore();
   final email = EmailNotificationSender();
-  final service = BookingService(catalog.all(), store, email);
+  final service = BookingService(
+    catalog.all(),
+    store,
+    InMemoryPaymentService(startingBalances),
+    email,
+  );
 
   print(
     'Free rooms 12-14 Nov: ${names(await service.findFreeRooms(nov(12, 14)))}',
@@ -226,9 +318,11 @@ Future<void> runDemo() async {
 
 Future<void> runRace() async {
   final store = InMemoryReservationStore();
+
   final service = BookingService(
     catalog.all(),
     store,
+    InMemoryPaymentService(startingBalances),
     EmailNotificationSender(),
     slowStep: const Duration(milliseconds: 500),
   );
@@ -236,6 +330,7 @@ Future<void> runRace() async {
 
   print('Maya and Omar both book R7 for 12-14 Nov at the same moment...');
   final mayaRequest = service.reserve(maya, r7, stay);
+
   await Future<void>.delayed(const Duration(milliseconds: 100));
   final omarRequest = service.reserve(omar, r7, stay);
   final results = await Future.wait([mayaRequest, omarRequest]);
@@ -249,4 +344,13 @@ Future<void> runRace() async {
         ? 'Double booking! Both requests checked before either one saved.'
         : 'Only one guest has R7.',
   );
+}
+
+bool cameFromPostgres(Object error) =>
+    error is PgException ||
+    error is SocketException ||
+    error is TimeoutException;
+
+class NothingBooked implements Exception {
+  const NothingBooked();
 }

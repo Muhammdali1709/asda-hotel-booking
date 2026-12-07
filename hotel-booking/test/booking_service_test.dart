@@ -1,5 +1,6 @@
 import 'package:hotel_booking/notifications/notifications.dart';
 import 'package:hotel_booking/notifications/src/sms.dart';
+import 'package:hotel_booking/payments/src/in_memory.dart';
 import 'package:hotel_booking/reservations/reservations.dart';
 import 'package:hotel_booking/reservations/src/store.dart';
 import 'package:hotel_booking/rooms/rooms.dart';
@@ -38,7 +39,12 @@ newService({bool failingSender = false}) {
   final store = InMemoryReservationStore();
   final sender = FakeNotificationSender(fail: failingSender);
   return (
-    service: BookingService([r7, r8], store, sender),
+    service: BookingService(
+      [r7, r8],
+      store,
+      InMemoryPaymentService(startingBalances),
+      sender,
+    ),
     store: store,
     sender: sender,
   );
@@ -106,7 +112,12 @@ void main() {
 
   test('SMS confirmations need no change to BookingService', () async {
     final sms = SmsNotificationSender();
-    final service = BookingService([r7, r8], InMemoryReservationStore(), sms);
+    final service = BookingService(
+      [r7, r8],
+      InMemoryReservationStore(),
+      InMemoryPaymentService(startingBalances),
+      sms,
+    );
     await service.reserve(maya, r7, nov(12, 14));
     expect(sms.sent, 1);
   });

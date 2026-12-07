@@ -34,6 +34,7 @@ Future<void> main(List<String> args) async {
   client.close();
 
   times.sort();
+
   final p95 = times[(0.95 * searches).ceil() - 1];
   final average = times.reduce((a, b) => a + b) / searches;
   final difference = names

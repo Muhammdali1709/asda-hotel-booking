@@ -16,9 +16,9 @@ const omar = {
   'checkOut': '2026-11-14',
 };
 const reasons = {
-  201: '201 Created ',
-  409: '409 Conflict ',
-  400: '400 Bad Request ',
+  201: '201 Created   ',
+  409: '409 Conflict  ',
+  400: '400 Bad Request  ',
 };
 
 Future<String> book(
@@ -31,7 +31,7 @@ Future<String> book(
   request.write(jsonEncode(body));
   final response = await request.close();
   final text = await response.transform(utf8.decoder).join();
-  return '${reasons[response.statusCode] ?? '${response.statusCode} '}$text';
+  return '${reasons[response.statusCode] ?? '${response.statusCode}  '}$text';
 }
 
 Future<void> main(List<String> args) async {
@@ -46,7 +46,7 @@ Future<void> main(List<String> args) async {
   print(
     'Two bookings for R7, 2026-11-12 to 2026-11-14, sent at the same moment.',
   );
-  if (omarBase != mayaBase) print('Maya -> $mayaBase Omar -> $omarBase');
+  if (omarBase != mayaBase) print('Maya -> $mayaBase   Omar -> $omarBase');
   print('');
 
   final mayaRequest = book(client, mayaBase, maya);

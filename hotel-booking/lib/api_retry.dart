@@ -30,8 +30,10 @@ Future<T> withBackoff<T>(
       return await operation();
     } catch (failure) {
       final pause = wait(ceiling);
+
       if (now() - start + pause > deadlineMs) rethrow;
       await sleep(pause);
+
       ceiling = min(ceiling * 2, ceilingMs);
     }
   }

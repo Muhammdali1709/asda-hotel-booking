@@ -8,6 +8,8 @@ class DateRange {
 
   bool isValid() => checkOut.isAfter(checkIn);
 
+  int nights() => checkOut.difference(checkIn).inDays;
+
   bool overlaps(DateRange other) =>
       checkIn.isBefore(other.checkOut) && other.checkIn.isBefore(checkOut);
 }

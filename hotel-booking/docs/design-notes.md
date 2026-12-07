@@ -170,3 +170,10 @@ Maya's booking R101 was committed on the primary, but her refresh was read from 
 - checks: 30 green
 - docs/openapi.yaml 1.4.0: `GET /reservations/{id}`, header `Hotel-Read-From`, `Set-Cookie` on 201 and 204
 - replica stopped: reads fall back to the primary, bookings carry on; primary back to `async`
+
+# P12b design notes
+
+- New: payments database (`db/payments.sql`, accounts and payments), `decisions` table in the hotel database, `lib/api_commit.dart` (TwoPhaseCommit, PostgresParticipant, PostgresDecisionLog), in-memory and PostgreSQL payment services, deposit of 120 EUR a night in `BookingService`, 402 DepositDeclined and 503 NotBooked, openapi 1.5.0. The simulated payment service is gone.
+- Checks: 34 green (2 deposit tests, 2 coordinator tests that record the protocol in order).
+- With the app: Nora R8 → 201 R101; Ali R7 → 402 (he has 100, two nights cost 240); payments stopped → Maya R8 503 in 0.03 s; payments started → 201 R104. Three decisions, three payments, nothing prepared on either side.
+- Killed between the phases: see docs/two-databases.md. The decision row is what made finishing by hand safe.

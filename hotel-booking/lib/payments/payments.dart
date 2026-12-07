@@ -1,7 +1,13 @@
 library;
 
-enum PaymentStatus { paid, declined }
+import 'dart:async';
+
+enum PaymentStatus { paid, declined, unavailable }
 
 abstract interface class PaymentService {
-  PaymentStatus takeDeposit(String reservationId, int amountCents);
+  FutureOr<PaymentStatus> takeDeposit(
+    String reservationId,
+    String guestEmail,
+    int amountCents,
+  );
 }
