@@ -95,6 +95,9 @@ class BookingService {
     return BookingResult('Accepted', reservation.id);
   }
 
+  Future<Reservation?> findReservation(String reservationId) async =>
+      await store.find(reservationId);
+
   Future<bool> cancel(String reservationId) async =>
       (await store.find(reservationId))?.cancel() ?? false;
 }

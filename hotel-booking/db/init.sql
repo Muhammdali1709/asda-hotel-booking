@@ -31,3 +31,5 @@ CREATE TABLE idempotency_keys (
   reservation_id text,
   created_at     timestamptz NOT NULL DEFAULT now()
 );
+
+SELECT pg_create_physical_replication_slot('replica');

@@ -10,6 +10,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import 'api_cache.dart';
+import 'api_reads.dart';
 import 'notifications/notifications.dart';
 import 'reservations/reservations.dart';
 import 'rooms/rooms.dart';
@@ -132,9 +133,13 @@ Response toHttp(BookingResult result) {
   return problem(400, 'InvalidDates', 'checkOut must be after checkIn.');
 }
 
+String day(DateTime date) => date.toIso8601String().substring(0, 10);
+
 Handler createApi(
   List<Room> rooms,
   UnitOfWork unitOfWork,
+  ReadWork reads,
+  ReadYourWrites ownWrites,
   Stats stats,
   AvailabilityCache cache, {
   NotificationCounts Function()? notificationCounts,
@@ -211,14 +216,36 @@ Handler createApi(
       );
     }
     stats.cacheMisses++;
-    return unitOfWork((service, keys) async {
-      final free = await service.findFreeRooms(stay);
-      await cache.set(
-        key,
-        (free.map((room) => room.number).toList()..sort()).join(','),
-      );
-      return page(free);
-    });
+    return answered(
+      await reads(ownWrites.choose(request), (service) async {
+        final free = await service.findFreeRooms(stay);
+        await cache.set(
+          key,
+          (free.map((room) => room.number).toList()..sort()).join(','),
+        );
+        return page(free);
+      }),
+    );
+  });
+
+  router.get('/reservations/<id>', (Request request, String id) async {
+    return answered(
+      await reads(ownWrites.choose(request), (service) async {
+        final found = await service.findReservation(id);
+        if (found == null) {
+          return problem(404, 'NotFound', 'There is no reservation $id.');
+        }
+        return json(200, {
+          'id': found.id,
+          'room': found.room.number,
+          'checkIn': day(found.stay.checkIn),
+          'checkOut': day(found.stay.checkOut),
+          'status': found.status == ReservationStatus.confirmed
+              ? 'Confirmed'
+              : 'Cancelled',
+        });
+      }),
+    );
   });
 
   router.post('/reservations', (Request request) async {
@@ -284,6 +311,7 @@ Handler createApi(
     });
     if (answer.statusCode == 201) {
       await cache.invalidate();
+      return ownWrites.remember(answer);
     }
     return answer;
   });
@@ -302,6 +330,7 @@ Handler createApi(
     });
     if (answer.statusCode == 204) {
       await cache.invalidate();
+      return ownWrites.remember(answer);
     }
     return answer;
   });

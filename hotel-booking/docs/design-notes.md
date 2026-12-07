@@ -156,3 +156,17 @@ Booking never reads the cache: only the free-room search may be answered by Redi
 - The duplicate-key error (SQLSTATE 23505 on `idempotency_keys`) now means "this request was already made": roll back to the savepoint, read the stored `reservation_id` and `request_hash`, and answer the first booking again (201 R101), or 422 `IdempotencyKeyReused` if the hash differs.
 - With the P11 app: same key twice → 201 R101 twice; same key with Omar's R8 request → 422; a new key `k-9b21` → 201 R102. `idempotency_keys` holds k-7f3a → R101 and k-9b21 → R102, the reservations table holds exactly R101 and R102.
 - Checks: 26 green.
+
+# P12 design notes
+
+## Why the refresh said 404
+Maya's booking R101 was committed on the primary, but her refresh was read from the replica, whose replay I had paused, so the replica honestly did not have R101 yet (`404`, `Hotel-Read-From: replica`). After `pg_wal_replay_resume()` the same read answered 200 from the replica. Nothing was lost; the read went to a copy that was behind.
+
+## Read your writes
+- A 201 from a booking or a 204 from a cancel sets the cookie `hotel-wrote-at` (`Max-Age=5`). For 5 seconds (`HOTEL_READ_YOUR_WRITES_SECONDS`) that browser's reads go to the primary; everybody else reads the replica.
+- Replay paused, Maya books R8 with the cookie: with the cookie R102 → 200 `Hotel-Read-From: primary`; without it → 404 from the replica; with the cookie 6 s later → 404 from the replica (window over). After resuming, R102 → 200 from the replica.
+
+## After
+- checks: 30 green
+- docs/openapi.yaml 1.4.0: `GET /reservations/{id}`, header `Hotel-Read-From`, `Set-Cookie` on 201 and 204
+- replica stopped: reads fall back to the primary, bookings carry on; primary back to `async`
