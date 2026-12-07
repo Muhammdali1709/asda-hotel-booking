@@ -1,0 +1,73 @@
+import 'package:hotel_booking/hotel_booking.dart';
+
+final r7 = Room('R7', 'Standard');
+final r8 = Room('R8', 'Deluxe');
+final maya = Guest('Maya', 'maya@example.com');
+final omar = Guest('Omar', 'omar@example.com');
+final nora = Guest('Nora', 'nora@example.com');
+
+DateRange nov(int checkIn, int checkOut) =>
+    DateRange(DateTime.utc(2026, 11, checkIn), DateTime.utc(2026, 11, checkOut));
+
+String names(List<Room> rooms) => rooms.map((room) => room.number).join(', ');
+
+String boolText(bool value) => value ? 'True' : 'False';
+
+Future<void> main(List<String> args) async {
+  if (args.contains('--race')) {
+    await runRace();
+  } else {
+    await runDemo();
+  }
+}
+
+Future<void> runDemo() async {
+  final store = InMemoryReservationStore();
+  final email = EmailNotificationSender();
+  final service = BookingService([r7, r8], store, email);
+
+  print('Free rooms 12-14 Nov: ${names(service.findFreeRooms(nov(12, 14)))}');
+  print(
+    'Maya books R7 12-14 Nov: ${await service.reserve(maya, r7, nov(12, 14))}',
+  );
+  print(
+    'Omar books R7 13-15 Nov: ${await service.reserve(omar, r7, nov(13, 15))}',
+  );
+  print(
+    'Nora books R7 14-16 Nov: ${await service.reserve(nora, r7, nov(14, 16))}',
+  );
+  print(
+    'Omar books R8 15-15 Nov: ${await service.reserve(omar, r8, nov(15, 15))}',
+  );
+  print('Free rooms 12-14 Nov: ${names(service.findFreeRooms(nov(12, 14)))}');
+  print('Maya cancels R101: ${boolText(service.cancel('R101'))}');
+  print('Free rooms 12-14 Nov: ${names(service.findFreeRooms(nov(12, 14)))}');
+  print('Confirmation emails sent: ${email.sent}');
+}
+
+Future<void> runRace() async {
+  final store = InMemoryReservationStore();
+  final service = BookingService(
+    [r7, r8],
+    store,
+    EmailNotificationSender(),
+    slowStep: const Duration(milliseconds: 500),
+  );
+  final stay = nov(12, 14);
+
+  print('Maya and Omar both book R7 for 12-14 Nov at the same moment...');
+  final mayaRequest = service.reserve(maya, r7, stay);
+  await Future<void>.delayed(const Duration(milliseconds: 100));
+  final omarRequest = service.reserve(omar, r7, stay);
+  final results = await Future.wait([mayaRequest, omarRequest]);
+
+  print('Maya: ${results[0]}');
+  print('Omar: ${results[1]}');
+  final confirmed = store.countConfirmed(r7, stay);
+  print('Confirmed reservations for R7 on 12-14 Nov: $confirmed');
+  print(
+    confirmed > 1
+        ? 'Double booking! Both requests checked before either one saved.'
+        : 'Only one guest has R7.',
+  );
+}

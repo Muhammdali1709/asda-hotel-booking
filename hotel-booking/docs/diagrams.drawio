@@ -276,4 +276,51 @@
       </root>
     </mxGraphModel>
   </diagram>
+  <diagram id="page6" name="Classes - after">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="cla3" value="&lt;p style='margin:4px;text-align:center'&gt;&lt;b&gt;BookingService&lt;/b&gt;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px'&gt;rooms&lt;br&gt;store : ReservationStore&lt;br&gt;notifier : NotificationSender&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px 4px'&gt;findFreeRooms(stay)&lt;br&gt;reserve(guest, room, stay)&lt;br&gt;cancel(id)&lt;/p&gt;" style="verticalAlign=top;align=left;overflow=fill;html=1;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="380" y="20" width="260" height="152" as="geometry" />
+        </mxCell>
+        <mxCell id="cla4" value="&lt;p style='margin:4px;text-align:center'&gt;&amp;laquo;interface&amp;raquo;&lt;br&gt;&lt;b&gt;ReservationStore&lt;/b&gt;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px'&gt;&amp;nbsp;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px 4px'&gt;count&lt;br&gt;hasOverlap(room, stay)&lt;br&gt;save(reservation)&lt;br&gt;find(id)&lt;br&gt;countConfirmed(room, stay)&lt;/p&gt;" style="verticalAlign=top;align=left;overflow=fill;html=1;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="160" y="260" width="220" height="166" as="geometry" />
+        </mxCell>
+        <mxCell id="cla5" value="&lt;p style='margin:4px;text-align:center'&gt;&amp;laquo;interface&amp;raquo;&lt;br&gt;&lt;b&gt;NotificationSender&lt;/b&gt;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px'&gt;&amp;nbsp;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px 4px'&gt;sendConfirmation(reservation)&lt;/p&gt;" style="verticalAlign=top;align=left;overflow=fill;html=1;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="640" y="260" width="240" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="cla6" value="&lt;p style='margin:4px;text-align:center'&gt;&lt;b&gt;InMemoryReservationStore&lt;/b&gt;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px'&gt;rows&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px 4px'&gt;(keeps the store promise)&lt;/p&gt;" style="verticalAlign=top;align=left;overflow=fill;html=1;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="160" y="520" width="220" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cla7" value="&lt;p style='margin:4px;text-align:center'&gt;&lt;b&gt;EmailNotificationSender&lt;/b&gt;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px'&gt;sent&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px 4px'&gt;sendConfirmation(reservation)&lt;/p&gt;" style="verticalAlign=top;align=left;overflow=fill;html=1;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="440" y="520" width="220" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cla8" value="&lt;p style='margin:4px;text-align:center'&gt;&lt;b&gt;SmsNotificationSender&lt;/b&gt;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px'&gt;sent&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px 4px'&gt;sendConfirmation(reservation)&lt;/p&gt;" style="verticalAlign=top;align=left;overflow=fill;html=1;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="700" y="520" width="220" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="cla9" value="&lt;p style='margin:4px;text-align:center'&gt;&amp;laquo;tests only&amp;raquo;&lt;br&gt;&lt;b&gt;FakeNotificationSender&lt;/b&gt;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px'&gt;fail&lt;br&gt;sent : List&lt;String&gt;&lt;/p&gt;&lt;hr size='1'&gt;&lt;p style='margin:0 6px 4px'&gt;sendConfirmation(reservation)&lt;/p&gt;" style="verticalAlign=top;align=left;overflow=fill;html=1;whiteSpace=wrap;" vertex="1" parent="1">
+          <mxGeometry x="960" y="520" width="220" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="cla10" value="uses" style="html=1;endArrow=open;endFill=0;dashed=1;" edge="1" parent="1" source="cla3" target="cla4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cla11" value="uses" style="html=1;endArrow=open;endFill=0;dashed=1;" edge="1" parent="1" source="cla3" target="cla5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cla12" value="implements" style="html=1;endArrow=block;endFill=0;dashed=1;" edge="1" parent="1" source="cla6" target="cla4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cla13" value="implements" style="html=1;endArrow=block;endFill=0;dashed=1;" edge="1" parent="1" source="cla7" target="cla5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cla14" value="implements" style="html=1;endArrow=block;endFill=0;dashed=1;" edge="1" parent="1" source="cla8" target="cla5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="cla15" value="implements" style="html=1;endArrow=block;endFill=0;dashed=1;" edge="1" parent="1" source="cla9" target="cla5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
 </mxfile>

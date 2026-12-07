@@ -29,3 +29,29 @@ Double booking! Both requests checked before either one saved.
 ```
 
 What happened: both requests ran `hasOverlap` on an empty store and got false, and only then each one saved its own reservation, so R7 has two guests on the same nights. The problem sits between `store.hasOverlap(room, stay)` and `store.save(reservation)` in `reserve`: the answer of the check is already old when the save happens (check, then act).
+
+# P04 design notes
+
+## Refactoring
+A refactoring changes how the code is organised (files, names, who depends on whom) but not what the app does for a guest.
+
+Must stay the same:
+- the tests: the same tests pass before and after, without changing a test body
+- the demo: the same nine lines, in the same order
+- the race: `--race` still double-books R7 (we do not fix it in P04)
+
+## What our code breaks
+- `BookingService` (D, dependency inversion): its constructor asks for the concrete `ReservationStore` list class and the concrete `EmailSender`. A test cannot give it a fake sender, and moving the reservations to a database later means editing BookingService itself.
+- `BookingService` (O, open/closed): to send an SMS instead of an email we would have to open `reserve` and change it, so every new channel risks breaking the booking rule that lives in the same method.
+
+## Target design
+`BookingService` depends only on two interfaces: `ReservationStore` (kept by `InMemoryReservationStore`) and `NotificationSender` (kept by `EmailNotificationSender`, `SmsNotificationSender` and, in tests only, `FakeNotificationSender`). Only `bin/main.dart` chooses the real store and the real sender. See the draw.io page "Classes - after".
+
+## Proof
+- tests: 6 passed after the refactor, no test body changed (8 after step 7, with R6 and SMS)
+- demo: same nine lines as P03
+- race: still "Double booking!", 2 confirmed reservations for R7
+
+## Step 7
+- Rule R6 written first as a test with `FakeNotificationSender(fail: true)`; it was red until `reserve` caught the failure and returned `Accepted R101` with `notificationFailed = true`.
+- `SmsNotificationSender` was added as a new class; `booking.dart` was not edited for it. That is the O in SOLID working.

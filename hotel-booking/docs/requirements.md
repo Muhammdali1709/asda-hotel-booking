@@ -35,3 +35,8 @@ Proof: Maya cancels R101: True, then Free rooms 12-14 Nov: R7, R8
 A booking can be looked up by its id.
 Check: R101 → Maya, R7, 12–14 November, Confirmed.
 Proof: Maya cancels R101: True (cancel first finds R101 by its id with `store.find`, so the lookup works)
+
+## R6 · Failed message
+If the confirmation cannot be sent, the booking stays saved and Accepted, and the failure is reported.
+Check: the sender fails while Maya books R7 for 12–14 November → Accepted R101, notificationFailed = true, the store still holds 1 reservation.
+Proof: test "a failed confirmation keeps the booking" passes.
