@@ -1,18 +1,30 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:hotel_booking/api.dart';
 import 'package:hotel_booking/notifications/src/email.dart';
 import 'package:hotel_booking/reservations/reservations.dart';
+import 'package:hotel_booking/reservations/src/postgres_store.dart';
 import 'package:hotel_booking/reservations/src/store.dart';
 import 'package:hotel_booking/rooms/rooms.dart';
 import 'package:hotel_booking/rooms/src/catalog.dart';
+import 'package:hotel_booking/rooms/src/postgres_catalog.dart';
+import 'package:postgres/postgres.dart'
+    show Endpoint, Pool, PoolSettings, SslMode;
+import 'package:shelf/shelf_io.dart';
 
 final r7 = Room('R7', 'Standard');
 final r8 = Room('R8', 'Deluxe');
-final catalog = InMemoryRoomCatalog([r7, r8]);
 final maya = Guest('Maya', 'maya@example.com');
 final omar = Guest('Omar', 'omar@example.com');
 final nora = Guest('Nora', 'nora@example.com');
 
-DateRange nov(int checkIn, int checkOut) =>
-    DateRange(DateTime.utc(2026, 11, checkIn), DateTime.utc(2026, 11, checkOut));
+final catalog = InMemoryRoomCatalog([r7, r8]);
+
+DateRange nov(int checkIn, int checkOut) => DateRange(
+  DateTime.utc(2026, 11, checkIn),
+  DateTime.utc(2026, 11, checkOut),
+);
 
 String names(List<Room> rooms) => rooms.map((room) => room.number).join(', ');
 
@@ -21,9 +33,38 @@ String boolText(bool value) => value ? 'True' : 'False';
 Future<void> main(List<String> args) async {
   if (args.contains('--race')) {
     await runRace();
-  } else {
+  } else if (args.contains('--demo')) {
     await runDemo();
+  } else {
+    await runApi();
   }
+}
+
+Future<void> runApi() async {
+  final port = int.parse(Platform.environment['HOTEL_DB_PORT'] ?? '5432');
+  final pool = Pool.withEndpoints([
+    Endpoint(
+      host: 'localhost',
+      port: port,
+      database: 'hotel',
+      username: 'hotel',
+      password: 'hotel',
+    ),
+  ], settings: PoolSettings(sslMode: SslMode.disable));
+  final rooms = await PostgresRoomCatalog(pool).all();
+  final email = EmailNotificationSender();
+
+  Future<T> unitOfWork<T>(
+    FutureOr<T> Function(BookingService service) work,
+  ) async {
+    final store = PostgresReservationStore(pool, rooms);
+    final result = await work(BookingService(rooms, store, email));
+    await store.saveChanges();
+    return result;
+  }
+
+  await serve(createApi(rooms, unitOfWork), 'localhost', 5080);
+  print('Listening on http://localhost:5080');
 }
 
 Future<void> runDemo() async {
@@ -31,7 +72,9 @@ Future<void> runDemo() async {
   final email = EmailNotificationSender();
   final service = BookingService(catalog.all(), store, email);
 
-  print('Free rooms 12-14 Nov: ${names(service.findFreeRooms(nov(12, 14)))}');
+  print(
+    'Free rooms 12-14 Nov: ${names(await service.findFreeRooms(nov(12, 14)))}',
+  );
   print(
     'Maya books R7 12-14 Nov: ${await service.reserve(maya, r7, nov(12, 14))}',
   );
@@ -44,9 +87,13 @@ Future<void> runDemo() async {
   print(
     'Omar books R8 15-15 Nov: ${await service.reserve(omar, r8, nov(15, 15))}',
   );
-  print('Free rooms 12-14 Nov: ${names(service.findFreeRooms(nov(12, 14)))}');
-  print('Maya cancels R101: ${boolText(service.cancel('R101'))}');
-  print('Free rooms 12-14 Nov: ${names(service.findFreeRooms(nov(12, 14)))}');
+  print(
+    'Free rooms 12-14 Nov: ${names(await service.findFreeRooms(nov(12, 14)))}',
+  );
+  print('Maya cancels R101: ${boolText(await service.cancel('R101'))}');
+  print(
+    'Free rooms 12-14 Nov: ${names(await service.findFreeRooms(nov(12, 14)))}',
+  );
   print('Confirmation emails sent: ${email.sent}');
 }
 

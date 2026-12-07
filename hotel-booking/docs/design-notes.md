@@ -92,3 +92,26 @@ I added `import 'package:hotel_booking/notifications/src/email.dart';` and an `E
 - race: still "Double booking!"
 
 The same as Before, so moving the code into modules changed no behaviour.
+
+# P07 design notes
+
+## API decisions
+1. Resources, not actions: `GET /rooms/availability`, `POST /reservations`, `DELETE /reservations/{id}`. The verb says what happens, so the URL does not need "book" or "cancel".
+2. Errors are problem details (RFC 9457) with a fixed `title` a client can test (`InvalidDates`, `InvalidRequest`, `UnknownRoom`, `Unavailable`, `NotFound`) and the right status code: 400 for a bad request, 409 when the room is taken, 404 for an unknown or already cancelled id.
+3. The search is paged with `limit` (1–100, default 20) and `after` (the last room number seen), and answers `next`, so a hotel with many rooms never sends one huge list.
+
+The contract is `docs/openapi.yaml`; the app serves it at `GET /openapi.yaml`.
+
+## API tests
+`test/api_test.dart` calls the shelf handler directly with the list store (no PostgreSQL needed):
+- `GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14` → 200 with R7 and R8.
+- `POST /reservations` Maya R7 12–14 → 201 R101, then Omar R7 13–15 → 409 Unavailable.
+- `POST /reservations` with checkOut = checkIn → 400 InvalidDates as `application/problem+json`.
+- `DELETE /reservations/R101` → 204, the same again → 404 NotFound.
+
+I changed the expected 409 to 201 once: the test failed with `Expected: <201> Actual: <409>`, so the test really checks the answer. Changed it back.
+
+## After
+- checks: 15 green (8 booking + 3 architecture + 4 API); demo and race print the same lines as before
+- the seven requests: all ✓ (docs/api-check.md)
+- restart check: R102 survived a restart; the database shows R101 Cancelled and R102 Confirmed

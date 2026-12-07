@@ -1,18 +1,20 @@
+import 'dart:async';
+
 import 'package:hotel_booking/notifications/notifications.dart';
 import 'package:hotel_booking/rooms/rooms.dart';
 
 import 'domain.dart';
 
 abstract interface class ReservationStore {
-  int get count;
+  FutureOr<int> get count;
 
-  bool hasOverlap(Room room, DateRange stay);
+  FutureOr<bool> hasOverlap(Room room, DateRange stay);
 
-  void save(Reservation reservation);
+  FutureOr<void> save(Reservation reservation);
 
-  Reservation? find(String id);
+  FutureOr<Reservation?> find(String id);
 
-  int countConfirmed(Room room, DateRange stay);
+  FutureOr<int> countConfirmed(Room room, DateRange stay);
 }
 
 class BookingResult {
@@ -44,22 +46,24 @@ class BookingService {
   final NotificationSender notifications;
   final Duration slowStep;
 
-  List<Room> findFreeRooms(DateRange stay) =>
-      rooms.where((room) => !store.hasOverlap(room, stay)).toList();
+  Future<List<Room>> findFreeRooms(DateRange stay) async => [
+    for (final room in rooms)
+      if (!await store.hasOverlap(room, stay)) room,
+  ];
 
   Future<BookingResult> reserve(Guest guest, Room room, DateRange stay) async {
     if (!stay.isValid()) return BookingResult('InvalidDates');
-    if (store.hasOverlap(room, stay)) return BookingResult('Unavailable');
+    if (await store.hasOverlap(room, stay)) return BookingResult('Unavailable');
 
     await Future<void>.delayed(slowStep);
 
     final reservation = Reservation(
-      'R${101 + store.count}',
+      'R${101 + await store.count}',
       guest,
       room,
       stay,
     );
-    store.save(reservation);
+    await store.save(reservation);
     try {
       notifications.sendConfirmation(
         Confirmation(
@@ -70,12 +74,12 @@ class BookingService {
           stay.checkOut,
         ),
       );
-    } catch (_) {
+    } catch (failure) {
       return BookingResult('Accepted', reservation.id, true);
     }
     return BookingResult('Accepted', reservation.id);
   }
 
-  bool cancel(String reservationId) =>
-      store.find(reservationId)?.cancel() ?? false;
+  Future<bool> cancel(String reservationId) async =>
+      (await store.find(reservationId))?.cancel() ?? false;
 }

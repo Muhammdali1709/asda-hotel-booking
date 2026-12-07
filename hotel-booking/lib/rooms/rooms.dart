@@ -1,5 +1,7 @@
 library;
 
+import 'dart:async';
+
 class Room {
   Room(this.number, this.type);
 
@@ -15,5 +17,5 @@ class Room {
 }
 
 abstract interface class RoomCatalog {
-  List<Room> all();
+  FutureOr<List<Room>> all();
 }

@@ -84,8 +84,8 @@ void main() {
   test('cancelling frees the room again', () async {
     final fixture = newService();
     await fixture.service.reserve(maya, r7, nov(12, 14));
-    expect(fixture.service.cancel('R101'), isTrue);
-    expect(fixture.service.findFreeRooms(nov(12, 14)), contains(r7));
+    expect(await fixture.service.cancel('R101'), isTrue);
+    expect(await fixture.service.findFreeRooms(nov(12, 14)), contains(r7));
   });
 
   test('one confirmation per accepted booking', () async {
