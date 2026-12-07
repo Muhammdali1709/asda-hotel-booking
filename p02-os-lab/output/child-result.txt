@@ -1,0 +1,6 @@
+P02 synthetic lab output
+child_pid=3226
+parent_pid=3225
+platform=Darwin
+cpu_iterations=17502350
+requested_exit_code=7
