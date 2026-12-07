@@ -19,3 +19,7 @@ class Room {
 abstract interface class RoomCatalog {
   FutureOr<List<Room>> all();
 }
+
+abstract interface class FrontDesk {
+  FutureOr<bool> inService(Room room);
+}

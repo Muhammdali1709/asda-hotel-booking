@@ -1,7 +1,7 @@
 # ADR-007: a booking and its deposit commit together with two-phase commit
 
 ## Status
-Accepted (P12b).
+Superseded by ADR-008.
 
 ## Context
 The deposit (120 EUR a night) lives in a separate payments database that commits on its own. Done one after the other, a crash between the two commits left R901 booked with no payment and nothing anywhere that knew they belonged together (docs/two-databases.md, Part A).

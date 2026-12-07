@@ -13,12 +13,7 @@ class PostgresIdempotencyStore implements IdempotencyStore {
   Future<KeyClaim> claim(String key, String requestHash) async {
     await _db.execute('SAVEPOINT claim_key');
     try {
-      await _db.execute(
-        Sql.named(
-          'INSERT INTO idempotency_keys (key, request_hash) VALUES (@key, @hash)',
-        ),
-        parameters: {'key': key, 'hash': requestHash},
-      );
+      await _insert(key, requestHash);
     } on ServerException catch (error) {
       if (error.code != uniqueViolation) rethrow;
       await _db.execute('ROLLBACK TO SAVEPOINT claim_key');
@@ -28,12 +23,16 @@ class PostgresIdempotencyStore implements IdempotencyStore {
         ),
         parameters: {'key': key},
       );
-      final [storedHash, storedReservationId] = rows.first;
-      return KeyClaim(
-        false,
-        storedHash as String,
-        storedReservationId as String?,
-      );
+      if (rows.isNotEmpty) {
+        final [storedHash, storedReservationId] = rows.first;
+        return KeyClaim(
+          false,
+          storedHash as String,
+          storedReservationId as String?,
+        );
+      }
+
+      await _insert(key, requestHash);
     }
     await _db.execute('RELEASE SAVEPOINT claim_key');
     return const KeyClaim(true);
@@ -54,6 +53,23 @@ class PostgresIdempotencyStore implements IdempotencyStore {
     await _db.execute(
       Sql.named('DELETE FROM idempotency_keys WHERE key = @key'),
       parameters: {'key': key},
+    );
+  }
+
+  @override
+  Future<void> releaseFor(String reservationId) async {
+    await _db.execute(
+      Sql.named('DELETE FROM idempotency_keys WHERE reservation_id = @id'),
+      parameters: {'id': reservationId},
+    );
+  }
+
+  Future<void> _insert(String key, String requestHash) async {
+    await _db.execute(
+      Sql.named(
+        'INSERT INTO idempotency_keys (key, request_hash) VALUES (@key, @hash)',
+      ),
+      parameters: {'key': key, 'hash': requestHash},
     );
   }
 }

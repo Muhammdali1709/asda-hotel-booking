@@ -10,6 +10,7 @@ import 'package:shelf_router/shelf_router.dart';
 
 import 'api_cache.dart';
 import 'api_reads.dart';
+import 'api_saga.dart' show BookingSaga, Outcome, SagaAnswer;
 import 'notifications/notifications.dart';
 import 'reservations/reservations.dart';
 import 'rooms/rooms.dart';
@@ -23,6 +24,13 @@ const fields = ['guestName', 'guestEmail', 'room', 'checkIn', 'checkOut'];
 const bodyDetail =
     'The body must be JSON with guestName, guestEmail, room, checkIn and checkOut.';
 const dateDetail = 'checkIn and checkOut must be dates such as 2026-11-12.';
+
+const specialRequestLimit = 200;
+
+const maxCounter = 2147483647;
+const editDetail =
+    'The body must be JSON with specialRequest (text of 1 to 200 characters, or null) and '
+    'basedOn (the version you read, such as {"A": 1}).';
 
 class Stats {
   int searches = 0;
@@ -79,6 +87,33 @@ class CountingReservationStore implements ReservationStore {
     _stats.databaseQueries++;
     return _store.countConfirmed(room, stay);
   }
+
+  @override
+  FutureOr<SpecialRequestState?> lockSpecialRequest(String reservationId) {
+    _stats.databaseQueries++;
+    return _store.lockSpecialRequest(reservationId);
+  }
+
+  @override
+  FutureOr<void> writeSpecialRequest(
+    String reservationId,
+    String? requestText,
+    Map<String, int> version,
+  ) {
+    _stats.databaseQueries++;
+    return _store.writeSpecialRequest(reservationId, requestText, version);
+  }
+
+  @override
+  FutureOr<void> keepClash(
+    String reservationId,
+    SpecialRequestState kept,
+    String? otherText,
+    Map<String, int> otherVersion,
+  ) {
+    _stats.databaseQueries++;
+    return _store.keepClash(reservationId, kept, otherText, otherVersion);
+  }
 }
 
 Response json(int status, Object? body) => Response(
@@ -114,37 +149,120 @@ DateTime? parseDate(Object? text) {
   return day != null && day.toIso8601String().startsWith(text) ? day : null;
 }
 
-Response toHttp(BookingResult result) {
-  if (result.outcome == 'Accepted') {
+Response toHttp(SagaAnswer answer) {
+  if (answer.outcome == Outcome.booked) {
     return json(201, {
-      'id': result.reservationId,
+      'id': answer.reservationId,
       'status': 'Confirmed',
-      'notificationFailed': result.notificationFailed,
+      'notificationFailed': false,
     });
   }
-  if (result.outcome == 'Unavailable') {
-    return problem(
-      409,
-      'Unavailable',
-      'The room is booked for at least one night of this stay.',
-    );
-  }
-
-  if (result.outcome == 'DepositDeclined') {
+  if (answer.outcome == Outcome.depositDeclined) {
     return problem(
       402,
       'DepositDeclined',
-      'The deposit for this stay could not be taken.',
+      'The card company declined the deposit for this stay. Nothing was taken.',
     );
   }
-  if (result.outcome == 'PaymentsUnavailable') {
+  if (answer.outcome == Outcome.roomWithdrawn) {
+    return problem(
+      409,
+      'RoomWithdrawn',
+      'The room went out of service before the booking could be confirmed. '
+          'Any deposit taken is being refunded.',
+    );
+  }
+  if (answer.outcome == Outcome.depositUnconfirmed) {
     return problem(
       503,
-      'NotBooked',
-      'The payments database did not answer, so nothing was booked.',
+      'DepositUnconfirmed',
+      'The card company did not answer, so nothing was booked. '
+          'Any deposit it took will be refunded.',
+    );
+  }
+  if (answer.inProgress) {
+    return problem(
+      409,
+      'BookingInProgress',
+      'This booking is still being made. Send the same request again in a moment.',
+    ).change(headers: {'Retry-After': '1'});
+  }
+  if (answer.keyReused) {
+    return problem(
+      422,
+      'IdempotencyKeyReused',
+      'This key was used for a different request.',
+    );
+  }
+  if (answer.refused == 'Unavailable') {
+    return problem(
+      409,
+      'Unavailable',
+      'The room is booked, or out of service, for at least one night of this stay.',
     );
   }
   return problem(400, 'InvalidDates', 'checkOut must be after checkIn.');
+}
+
+Response editToHttp(SpecialRequestEdit edit, String reservationId) {
+  if (edit.outcome == 'Applied') {
+    return json(200, {
+      'id': reservationId,
+      'specialRequest': edit.text,
+      'version': edit.version,
+    });
+  }
+  if (edit.outcome == 'Stale') {
+    return problem(
+      409,
+      'VersionStale',
+      "Your copy is older than the reservation's: read it again, then make your change.",
+    );
+  }
+  if (edit.outcome == 'Clash') {
+    return problem(
+      409,
+      'EditClash',
+      "This change and the reservation's were made without seeing each other. "
+          'Both are kept; the front desk will decide.',
+    );
+  }
+  if (edit.outcome == 'Ahead') {
+    return problem(
+      400,
+      'InvalidRequest',
+      'basedOn counts changes on machine A that machine A never made.',
+    );
+  }
+  return problem(
+    404,
+    'NotFound',
+    'There is no confirmed reservation $reservationId.',
+  );
+}
+
+({String? text, Map<String, int> basedOn})? parseEdit(Object? body) {
+  if (body is! Map ||
+      !body.containsKey('specialRequest') ||
+      !body.containsKey('basedOn')) {
+    return null;
+  }
+  final text = body['specialRequest'];
+  final basedOn = body['basedOn'];
+
+  if (text != null &&
+      (text is! String ||
+          text.isEmpty ||
+          text.runes.length > specialRequestLimit)) {
+    return null;
+  }
+  if (basedOn is! Map ||
+      !basedOn.values.every(
+        (count) => count is int && count >= 0 && count <= maxCounter,
+      )) {
+    return null;
+  }
+  return (text: text as String?, basedOn: Map<String, int>.from(basedOn));
 }
 
 const readFromHeader = 'Hotel-Read-From';
@@ -156,6 +274,7 @@ String day(DateTime date) => date.toIso8601String().substring(0, 10);
 
 Handler createApi(
   List<Room> rooms,
+  BookingSaga saga,
   UnitOfWork unitOfWork,
   ReadWork reads,
   ReadYourWrites ownWrites,
@@ -252,7 +371,8 @@ Handler createApi(
     return answered(
       await reads(ownWrites.choose(request), (service) async {
         final found = await service.findReservation(id);
-        if (found == null) {
+
+        if (found == null || found.status == ReservationStatus.pending) {
           return problem(404, 'NotFound', 'There is no reservation $id.');
         }
         return json(200, {
@@ -260,9 +380,9 @@ Handler createApi(
           'room': found.room.number,
           'checkIn': day(found.stay.checkIn),
           'checkOut': day(found.stay.checkOut),
-          'status': found.status == ReservationStatus.confirmed
-              ? 'Confirmed'
-              : 'Cancelled',
+          'status': found.status.value,
+          'specialRequest': found.specialRequest,
+          'version': found.version,
         });
       }),
     );
@@ -298,7 +418,6 @@ Handler createApi(
     );
     final stay = DateRange(checkIn, checkOut);
 
-    final key = request.headers['idempotency-key'];
     final hash = requestHash(
       body['guestName'] as String,
       body['guestEmail'] as String,
@@ -306,33 +425,16 @@ Handler createApi(
       body['checkIn'] as String,
       body['checkOut'] as String,
     );
-
-    final answer = await unitOfWork((service, keys) async {
-      if (key == null) return toHttp(await service.reserve(guest, room, stay));
-
-      final claim = await keys.claim(key, hash);
-      if (!claim.claimed) {
-        if (claim.storedHash != hash) {
-          return problem(
-            422,
-            'IdempotencyKeyReused',
-            'This key was used for a different request.',
-          );
-        }
-
-        return toHttp(BookingResult('Accepted', claim.storedReservationId));
-      }
-
-      final booking = await service.reserve(guest, room, stay);
-      if (booking.outcome == 'Accepted') {
-        await keys.complete(key, booking.reservationId!);
-      } else {
-        await keys.release(key);
-      }
-      return toHttp(booking);
-    });
+    final answer = toHttp(
+      await saga.book(
+        guest,
+        room,
+        stay,
+        key: request.headers['idempotency-key'],
+        requestHash: hash,
+      ),
+    );
     if (answer.statusCode == 201) {
-      await cache.invalidate();
       return ownWrites.remember(answer);
     }
     return answer;
@@ -351,5 +453,32 @@ Handler createApi(
     return answer;
   });
 
+  router.put('/reservations/<id>/special-request', (
+    Request request,
+    String id,
+  ) async {
+    final edit = parseEdit(await _jsonOf(request));
+    if (edit == null) return problem(400, 'InvalidRequest', editDetail);
+    final answer = await unitOfWork(
+      (service, _) async => editToHttp(
+        await service.editSpecialRequest(id, edit.text, edit.basedOn),
+        id,
+      ),
+    );
+    if (answer.statusCode == 200) {
+      return ownWrites.remember(answer);
+    }
+    return answer;
+  });
+
   return router.call;
+}
+
+Future<Object?> _jsonOf(Request request) async {
+  if (request.mimeType != 'application/json') return null;
+  try {
+    return jsonDecode(await request.readAsString());
+  } on FormatException {
+    return null;
+  }
 }

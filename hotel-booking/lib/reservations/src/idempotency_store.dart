@@ -25,4 +25,9 @@ class InMemoryIdempotencyStore implements IdempotencyStore {
   void release(String key) {
     _keys.remove(key);
   }
+
+  @override
+  void releaseFor(String reservationId) {
+    _keys.removeWhere((key, stored) => stored.reservationId == reservationId);
+  }
 }

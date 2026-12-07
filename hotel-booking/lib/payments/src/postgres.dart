@@ -5,63 +5,166 @@ import 'package:postgres/postgres.dart';
 
 import '../payments.dart';
 
-class PostgresPaymentService implements PaymentService {
-  PostgresPaymentService(this._connect);
+class RefundRefused implements Exception {
+  RefundRefused(this.requestId);
 
-  final Future<Connection> Function() _connect;
-  Connection? _connection;
-
-  String? takenFor;
+  final String requestId;
 
   @override
-  Future<PaymentStatus> takeDeposit(
+  String toString() => 'RefundRefused: $requestId';
+}
+
+class PostgresCardCompany implements CardCompany {
+  PostgresCardCompany(this._connect);
+
+  final Future<Connection> Function() _connect;
+
+  @override
+  Future<ChargeStatus> charge(
+    String requestId,
     String reservationId,
     String guestEmail,
     int amountCents,
   ) async {
     try {
-      final payments = await _begin();
+      return await _inOneTransaction((transaction) async {
+        final claimed = await transaction.execute(
+          Sql.named(
+            'INSERT INTO charges (request_id, reservation_id, guest_email, kind, amount) '
+            "VALUES (@id, @reservation, @guest, 'charge', @amount:numeric) "
+            'ON CONFLICT (request_id) DO NOTHING RETURNING request_id',
+          ),
+          parameters: {
+            'id': requestId,
+            'reservation': reservationId,
+            'guest': guestEmail,
+            'amount': euros(amountCents),
+          },
+        );
+        if (claimed.isEmpty) {
+          final kind = await _kindOf(transaction, requestId);
+          return kind == 'charge'
+              ? ChargeStatus.charged
+              : ChargeStatus.declined;
+        }
 
-      final taken = await payments.execute(
-        Sql.named(
-          'UPDATE accounts SET balance = balance - @amount:numeric '
-          'WHERE guest_email = @email AND balance >= @amount:numeric',
-        ),
-        parameters: {'amount': euros(amountCents), 'email': guestEmail},
-      );
-      if (taken.affectedRows == 0) return PaymentStatus.declined;
-      await payments.execute(
-        Sql.named(
-          'INSERT INTO payments (reservation_id, guest_email, amount) '
-          'VALUES (@id, @email, @amount:numeric)',
-        ),
-        parameters: {
-          'id': reservationId,
-          'email': guestEmail,
-          'amount': euros(amountCents),
-        },
-      );
+        final taken = await transaction.execute(
+          Sql.named(
+            'UPDATE accounts SET balance = balance - @amount:numeric '
+            'WHERE guest_email = @guest AND NOT closed AND balance >= @amount:numeric',
+          ),
+          parameters: {'amount': euros(amountCents), 'guest': guestEmail},
+        );
+        if (taken.affectedRows == 0) {
+          await transaction.execute(
+            Sql.named(
+              "UPDATE charges SET kind = 'declined', amount = 0 WHERE request_id = @id",
+            ),
+            parameters: {'id': requestId},
+          );
+          return ChargeStatus.declined;
+        }
+        return ChargeStatus.charged;
+      });
     } catch (error) {
       if (!couldNotReach(error)) rethrow;
-
-      return PaymentStatus.unavailable;
+      return ChargeStatus.unavailable;
     }
-    takenFor = reservationId;
-    return PaymentStatus.paid;
   }
 
-  Future<Connection> _begin() async {
-    if (_connection case final open?) return open;
-    final connection = _connection = await _connect();
-    await connection.execute('BEGIN');
-    return connection;
+  @override
+  Future<RefundStatus> refund(
+    String requestId,
+    String chargeRequest,
+    String reservationId,
+    String guestEmail,
+    int amountCents,
+  ) async {
+    try {
+      return await _refund(
+        requestId,
+        chargeRequest,
+        reservationId,
+        guestEmail,
+        amountCents,
+      );
+    } on RefundRefused {
+      return RefundStatus.refused;
+    } catch (error) {
+      if (!couldNotReach(error)) rethrow;
+      return RefundStatus.unavailable;
+    }
   }
 
-  Session get transaction =>
-      _connection ??
-      (throw StateError('No deposit was asked for in this request.'));
+  Future<RefundStatus> _refund(
+    String requestId,
+    String chargeRequest,
+    String reservationId,
+    String guestEmail,
+    int amountCents,
+  ) => _inOneTransaction((transaction) async {
+    final voided = await transaction.execute(
+      Sql.named(
+        'INSERT INTO charges (request_id, reservation_id, guest_email, kind, amount) '
+        "VALUES (@id, @reservation, @guest, 'void', 0) "
+        'ON CONFLICT (request_id) DO NOTHING RETURNING request_id',
+      ),
+      parameters: {
+        'id': chargeRequest,
+        'reservation': reservationId,
+        'guest': guestEmail,
+      },
+    );
+    if (voided.isNotEmpty) return RefundStatus.refunded;
+    if (await _kindOf(transaction, chargeRequest) != 'charge') {
+      return RefundStatus.refunded;
+    }
 
-  Future<void> close() async => _connection?.close();
+    final claimed = await transaction.execute(
+      Sql.named(
+        'INSERT INTO charges (request_id, reservation_id, guest_email, kind, amount) '
+        "VALUES (@id, @reservation, @guest, 'refund', @amount:numeric) "
+        'ON CONFLICT (request_id) DO NOTHING RETURNING request_id',
+      ),
+      parameters: {
+        'id': requestId,
+        'reservation': reservationId,
+        'guest': guestEmail,
+        'amount': euros(amountCents),
+      },
+    );
+    if (claimed.isEmpty) return RefundStatus.refunded;
+
+    final given = await transaction.execute(
+      Sql.named(
+        'UPDATE accounts SET balance = balance + @amount:numeric '
+        'WHERE guest_email = @guest AND NOT closed',
+      ),
+      parameters: {'amount': euros(amountCents), 'guest': guestEmail},
+    );
+
+    if (given.affectedRows == 0) throw RefundRefused(requestId);
+    return RefundStatus.refunded;
+  });
+
+  Future<String> _kindOf(Session transaction, String requestId) async {
+    final rows = await transaction.execute(
+      Sql.named('SELECT kind FROM charges WHERE request_id = @id'),
+      parameters: {'id': requestId},
+    );
+    return rows.first.first as String;
+  }
+
+  Future<T> _inOneTransaction<T>(
+    Future<T> Function(TxSession transaction) work,
+  ) async {
+    final connection = await _connect();
+    try {
+      return await connection.runTx(work);
+    } finally {
+      await connection.close();
+    }
+  }
 }
 
 bool couldNotReach(Object error) => switch (error) {

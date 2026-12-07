@@ -1,10 +1,10 @@
 import 'dart:async';
 
 import 'package:hotel_booking/notifications/notifications.dart';
-import 'package:hotel_booking/payments/payments.dart';
 import 'package:hotel_booking/rooms/rooms.dart';
 
 import 'domain.dart';
+import 'versions.dart';
 
 const depositPerNightCents = 120 * 100;
 
@@ -29,18 +29,28 @@ abstract interface class ReservationStore {
   FutureOr<Reservation?> find(String id);
 
   FutureOr<int> countConfirmed(Room room, DateRange stay);
+
+  FutureOr<SpecialRequestState?> lockSpecialRequest(String reservationId);
+
+  FutureOr<void> writeSpecialRequest(
+    String reservationId,
+    String? requestText,
+    Map<String, int> version,
+  );
+
+  FutureOr<void> keepClash(
+    String reservationId,
+    SpecialRequestState kept,
+    String? otherText,
+    Map<String, int> otherVersion,
+  );
 }
 
 class BookingResult {
-  BookingResult(
-    this.outcome, [
-    this.reservationId,
-    this.notificationFailed = false,
-  ]);
+  BookingResult(this.outcome, [this.reservationId]);
 
   final String outcome;
   final String? reservationId;
-  final bool notificationFailed;
 
   @override
   String toString() =>
@@ -51,14 +61,14 @@ class BookingService {
   BookingService(
     this.rooms,
     this.store,
-    this.payments,
+    this.frontDesk,
     this.notifications, {
     this.slowStep = Duration.zero,
   });
 
   final List<Room> rooms;
   final ReservationStore store;
-  final PaymentService payments;
+  final FrontDesk frontDesk;
   final NotificationSender notifications;
   final Duration slowStep;
 
@@ -67,9 +77,12 @@ class BookingService {
       if (!await store.hasOverlap(room, stay)) room,
   ];
 
-  Future<BookingResult> reserve(Guest guest, Room room, DateRange stay) async {
+  Future<BookingResult> hold(Guest guest, Room room, DateRange stay) async {
     if (!stay.isValid()) return BookingResult('InvalidDates');
-    if (await store.hasOverlap(room, stay)) return BookingResult('Unavailable');
+    if (!await frontDesk.inService(room) ||
+        await store.hasOverlap(room, stay)) {
+      return BookingResult('Unavailable');
+    }
 
     await Future<void>.delayed(slowStep);
 
@@ -79,35 +92,40 @@ class BookingService {
       room,
       stay,
     );
-
-    final paid = await payments.takeDeposit(
-      reservation.id,
-      guest.email,
-      depositPerNightCents * stay.nights(),
-    );
-    if (paid == PaymentStatus.declined) return BookingResult('DepositDeclined');
-    if (paid == PaymentStatus.unavailable) {
-      return BookingResult('PaymentsUnavailable');
-    }
     try {
       await store.save(reservation);
     } on OverlapRejected {
       return BookingResult('Unavailable');
     }
-    try {
-      await notifications.sendConfirmation(
-        Confirmation(
-          reservation.id,
-          guest.email,
-          room.number,
-          stay.checkIn,
-          stay.checkOut,
-        ),
+    return BookingResult('Held', reservation.id);
+  }
+
+  Future<bool> canConfirm(String reservationId) async {
+    final reservation = await store.find(reservationId);
+    return reservation != null && await frontDesk.inService(reservation.room);
+  }
+
+  Future<void> confirm(String reservationId) async {
+    final reservation = await store.find(reservationId);
+    if (reservation == null || !reservation.confirm()) {
+      throw StateError(
+        'There is no held reservation $reservationId to confirm.',
       );
-    } catch (failure) {
-      return BookingResult('Accepted', reservation.id, true);
     }
-    return BookingResult('Accepted', reservation.id);
+
+    await notifications.sendConfirmation(
+      Confirmation(
+        reservation.id,
+        reservation.guest.email,
+        reservation.room.number,
+        reservation.stay.checkIn,
+        reservation.stay.checkOut,
+      ),
+    );
+  }
+
+  Future<void> release(String reservationId) async {
+    (await store.find(reservationId))?.release();
   }
 
   Future<bool> cancel(String reservationId) async =>
@@ -115,4 +133,32 @@ class BookingService {
 
   Future<Reservation?> findReservation(String reservationId) async =>
       store.find(reservationId);
+
+  Future<SpecialRequestEdit> editSpecialRequest(
+    String reservationId,
+    String? text,
+    Map<String, int> basedOn,
+  ) async {
+    final current = await store.lockSpecialRequest(reservationId);
+    if (current == null || current.status != ReservationStatus.confirmed) {
+      return const SpecialRequestEdit('NotFound');
+    }
+    if ((basedOn[machine] ?? 0) > (current.version[machine] ?? 0)) {
+      return const SpecialRequestEdit('Ahead');
+    }
+    final comparison = compare(basedOn, current.version);
+    if (comparison == Comparison.same || comparison == Comparison.newer) {
+      final version = advance(basedOn, current.version);
+      await store.writeSpecialRequest(reservationId, text, version);
+      return SpecialRequestEdit('Applied', text, version);
+    }
+    if (comparison == Comparison.older) {
+      if (current.text == text) {
+        return SpecialRequestEdit('Applied', current.text, current.version);
+      }
+      return const SpecialRequestEdit('Stale');
+    }
+    await store.keepClash(reservationId, current, text, basedOn);
+    return const SpecialRequestEdit('Clash');
+  }
 }

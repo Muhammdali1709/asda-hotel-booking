@@ -5,6 +5,7 @@ import 'package:hotel_booking/api.dart';
 import 'package:hotel_booking/api_cache.dart';
 import 'package:hotel_booking/api_reads.dart';
 import 'package:hotel_booking/api_retry.dart';
+import 'package:hotel_booking/api_saga.dart';
 import 'package:hotel_booking/notifications/notifications.dart';
 import 'package:hotel_booking/notifications/src/email.dart';
 import 'package:hotel_booking/notifications/src/queued.dart';
@@ -13,6 +14,7 @@ import 'package:hotel_booking/reservations/reservations.dart';
 import 'package:hotel_booking/reservations/src/idempotency_store.dart';
 import 'package:hotel_booking/reservations/src/store.dart';
 import 'package:hotel_booking/rooms/rooms.dart';
+import 'package:hotel_booking/rooms/src/front_desk.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
@@ -60,29 +62,26 @@ Handler newApp() => newAppWithStore().handler;
   Duration slowStep = Duration.zero,
   bool replicaIsBehind = false,
   DateTime Function()? now,
-  InMemoryPaymentService? payments,
+  InMemoryCardCompany? card,
+  void Function(String chargeRequest)? afterCharge,
 }) {
   final stats = Stats();
   final rows = InMemoryReservationStore();
-  final store = CountingReservationStore(rows, stats);
-  final accounts = payments ?? InMemoryPaymentService(startingBalances);
-  final service = BookingService(
+  BookingService serviceOn(InMemoryReservationStore source) => BookingService(
     rooms,
-    store,
-    accounts,
+    CountingReservationStore(source, stats),
+    InMemoryFrontDesk(),
     EmailNotificationSender(),
     slowStep: slowStep,
   );
+  final service = serviceOn(rows);
   final replica = replicaIsBehind
-      ? BookingService(
-          rooms,
-          CountingReservationStore(InMemoryReservationStore(), stats),
-          accounts,
-          EmailNotificationSender(),
-        )
+      ? serviceOn(InMemoryReservationStore())
       : service;
 
   final keys = InMemoryIdempotencyStore();
+  final runs = InMemorySagaLog();
+  final cache = AvailabilityCache(InMemoryKeyValueStore());
 
   Future<Response> unitOfWork(
     FutureOr<Response> Function(BookingService service, IdempotencyStore keys)
@@ -96,14 +95,23 @@ Handler newApp() => newAppWithStore().handler;
     await work(wanted == ReadFrom.primary ? service : replica),
     wanted,
   );
+  Future<T> hotelWork<T>(FutureOr<T> Function(HotelWork work) work) async =>
+      work(HotelWork(service, keys, runs));
+  final saga = BookingSaga(
+    hotelWork,
+    card ?? InMemoryCardCompany(startingBalances),
+    afterCharge: afterCharge,
+    roomsChanged: cache.invalidate,
+  );
   return (
     handler: createApi(
       rooms,
+      saga,
       unitOfWork,
       reads,
       ReadYourWrites(now ?? DateTime.now, const Duration(seconds: 5)),
       stats,
-      AvailabilityCache(InMemoryKeyValueStore()),
+      cache,
     ),
     store: rows,
   );
@@ -227,7 +235,13 @@ void main() {
       DateTime.utc(2026, 11, 14),
     );
     store.save(
-      Reservation('R101', Guest('Maya', 'maya@example.com'), rooms[0], stay),
+      Reservation(
+        'R101',
+        Guest('Maya', 'maya@example.com'),
+        rooms[0],
+        stay,
+        ReservationStatus.confirmed,
+      ),
     );
 
     final overlapping = Reservation(
@@ -464,7 +478,8 @@ void main() {
     expect(found.statusCode, 200);
     expect(
       await found.readAsString(),
-      '{"id":"R101","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","status":"Confirmed"}',
+      '{"id":"R101","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14","status":"Confirmed",'
+      '"specialRequest":null,"version":{}}',
     );
 
     final missing = await send(app, 'GET', '/reservations/R999');
@@ -515,23 +530,19 @@ void main() {
   });
 
   test('a booking takes the deposit', () async {
-    final payments = InMemoryPaymentService(startingBalances);
-    final app = newAppWithStore(payments: payments);
+    final card = InMemoryCardCompany(startingBalances);
+    final app = newAppWithStore(card: card);
 
     final booked = await send(app.handler, 'POST', '/reservations', maya);
 
     expect(booked.statusCode, 201);
-    expect(payments.taken, {'R101': 240 * 100});
-    expect(
-      payments.balances['maya@example.com'],
-      260 * 100,
-      reason: '500 - 240',
-    );
+    expect(card.charges, {'c-R101': ('charge', 240 * 100)});
+    expect(card.balances['maya@example.com'], 260 * 100, reason: '500 - 240');
   });
 
-  test('a declined deposit books nothing', () async {
-    final payments = InMemoryPaymentService(startingBalances);
-    final app = newAppWithStore(payments: payments);
+  test('a declined deposit takes nothing and lets the room go', () async {
+    final card = InMemoryCardCompany(startingBalances);
+    final app = newAppWithStore(card: card);
 
     final refused = await send(app.handler, 'POST', '/reservations', {
       ...maya,
@@ -544,11 +555,112 @@ void main() {
       jsonDecode(await refused.readAsString())['title'],
       'DepositDeclined',
     );
-    expect(app.store.count, 0, reason: 'no booking was saved');
     expect(
-      payments.balances['ali@example.com'],
+      app.store.find('R101')!.status,
+      ReservationStatus.cancelled,
+      reason: 'the held room was let go',
+    );
+    expect(card.charges, {'c-R101': ('declined', 0)});
+    expect(
+      card.balances['ali@example.com'],
       100 * 100,
       reason: 'and no money was taken',
     );
   });
+
+  test('a repeat while the booking is unfinished is told to wait', () async {
+    final app = newAppWithStore(
+      afterCharge: (chargeRequest) => throw CrashForTest(chargeRequest),
+    ).handler;
+    await expectLater(
+      booking(app, 'k-7f3a', maya),
+      throwsA(isA<CrashForTest>()),
+    );
+
+    final repeat = await booking(app, 'k-7f3a', maya);
+
+    expect(repeat.statusCode, 409);
+    expect(
+      jsonDecode(await repeat.readAsString())['title'],
+      'BookingInProgress',
+    );
+    expect(repeat.headers['Retry-After'], '1');
+  });
+
+  Future<Response> editRequest(
+    Handler app,
+    String? text,
+    Map<String, int> basedOn,
+  ) => send(app, 'PUT', '/reservations/R101/special-request', {
+    'specialRequest': text,
+    'basedOn': basedOn,
+  });
+
+  test('an edit based on the stored version is accepted and counted', () async {
+    final app = newApp();
+    await send(app, 'POST', '/reservations', maya);
+
+    final accepted = await editRequest(app, 'late checkout', {});
+
+    expect(accepted.statusCode, 200);
+    expect(jsonDecode(await accepted.readAsString()), {
+      'id': 'R101',
+      'specialRequest': 'late checkout',
+      'version': {'A': 1},
+    });
+  });
+
+  test('an edit based on an older version is refused', () async {
+    final app = newApp();
+    await send(app, 'POST', '/reservations', maya);
+    await editRequest(app, 'late checkout', {});
+
+    final stale = await editRequest(app, 'early check-in', {});
+
+    expect(stale.statusCode, 409);
+    expect(jsonDecode(await stale.readAsString())['title'], 'VersionStale');
+  });
+
+  test('two edits that never saw each other are both kept', () async {
+    final app = newAppWithStore();
+    await send(app.handler, 'POST', '/reservations', maya);
+    await editRequest(app.handler, 'late checkout', {});
+
+    final clash = await editRequest(app.handler, 'extra bed', {'B': 1});
+
+    expect(clash.statusCode, 409);
+    expect(jsonDecode(await clash.readAsString())['title'], 'EditClash');
+    expect(
+      [
+        for (final kept in app.store.clashes)
+          [
+            kept.reservationId,
+            kept.keptText,
+            kept.keptVersion,
+            kept.otherText,
+            kept.otherVersion,
+          ],
+      ],
+      [
+        [
+          'R101',
+          'late checkout',
+          {'A': 1},
+          'extra bed',
+          {'B': 1},
+        ],
+      ],
+    );
+    final read = await send(app.handler, 'GET', '/reservations/R101');
+    expect(
+      jsonDecode(await read.readAsString())['specialRequest'],
+      'late checkout',
+    );
+  });
+}
+
+class CrashForTest implements Exception {
+  CrashForTest(this.chargeRequest);
+
+  final String chargeRequest;
 }

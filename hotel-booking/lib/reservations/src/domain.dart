@@ -21,24 +21,55 @@ class Guest {
   final String email;
 }
 
-enum ReservationStatus { confirmed, cancelled }
+enum ReservationStatus {
+  pending('Pending'),
+  confirmed('Confirmed'),
+  cancelled('Cancelled');
+
+  const ReservationStatus(this.value);
+
+  final String value;
+}
+
+const holdsTheRoom = {ReservationStatus.pending, ReservationStatus.confirmed};
 
 class Reservation {
-  Reservation(this.id, this.guest, this.room, this.stay);
+  Reservation(
+    this.id,
+    this.guest,
+    this.room,
+    this.stay, [
+    this.status = ReservationStatus.pending,
+  ]);
 
   final String id;
   final Guest guest;
   final Room room;
   final DateRange stay;
-  ReservationStatus status = ReservationStatus.confirmed;
+  ReservationStatus status;
+
+  String? specialRequest;
+  Map<String, int> version = {};
 
   bool blocks(Room room, DateRange stay) =>
-      status == ReservationStatus.confirmed &&
+      holdsTheRoom.contains(status) &&
       this.room == room &&
       this.stay.overlaps(stay);
 
+  bool confirm() {
+    if (status != ReservationStatus.pending) return false;
+    status = ReservationStatus.confirmed;
+    return true;
+  }
+
+  bool release() {
+    if (status != ReservationStatus.pending) return false;
+    status = ReservationStatus.cancelled;
+    return true;
+  }
+
   bool cancel() {
-    if (status == ReservationStatus.cancelled) return false;
+    if (status != ReservationStatus.confirmed) return false;
     status = ReservationStatus.cancelled;
     return true;
   }

@@ -1,9 +1,14 @@
 library;
 
-import 'package:redis/redis.dart' show Command;
+import 'dart:async';
+import 'dart:io';
+
+import 'package:redis/redis.dart' show Command, RedisConnection;
 
 const ttlSeconds = 30;
 const versionKey = 'availability:version';
+
+const cacheTimeout = Duration(seconds: 2);
 
 abstract interface class KeyValueStore {
   Future<String?> get(String key);
@@ -13,21 +18,60 @@ abstract interface class KeyValueStore {
   Future<void> increment(String key);
 }
 
+class CacheUnavailable implements Exception {
+  CacheUnavailable(this.cause);
+
+  final Object cause;
+
+  @override
+  String toString() => 'CacheUnavailable: $cause';
+}
+
 class RedisKeyValueStore implements KeyValueStore {
-  RedisKeyValueStore(this._redis);
+  RedisKeyValueStore(this._host, this._port);
 
-  final Command _redis;
+  final String _host;
+  final int _port;
 
-  @override
-  Future<String?> get(String key) async =>
-      await _redis.send_object(['GET', key]) as String?;
-
-  @override
-  Future<void> set(String key, String value, int ttlSeconds) =>
-      _redis.send_object(['SET', key, value, 'EX', '$ttlSeconds']);
+  Future<Command>? _connection;
 
   @override
-  Future<void> increment(String key) => _redis.send_object(['INCR', key]);
+  Future<String?> get(String key) async => await _send(['GET', key]) as String?;
+
+  @override
+  Future<void> set(String key, String value, int ttlSeconds) async {
+    await _send(['SET', key, value, 'EX', '$ttlSeconds']);
+  }
+
+  @override
+  Future<void> increment(String key) async {
+    await _send(['INCR', key]);
+  }
+
+  Future<void> ping() async {
+    await _send(['PING']);
+  }
+
+  Future<Object?> _send(List<Object> command) async {
+    final connection = _connection ??= _connect();
+    try {
+      return await (await connection)
+          .send_object(command)
+          .timeout(cacheTimeout);
+    } catch (error) {
+      _drop(connection);
+      throw CacheUnavailable(error);
+    }
+  }
+
+  Future<Command> _connect() async => RedisConnection().connectWithSocket(
+    await Socket.connect(_host, _port, timeout: cacheTimeout),
+  );
+
+  void _drop(Future<Command> failed) {
+    if (identical(_connection, failed)) _connection = null;
+    failed.then((redis) => redis.get_connection().close()).ignore();
+  }
 }
 
 class AvailabilityCache {

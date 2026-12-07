@@ -14,4 +14,6 @@ abstract interface class IdempotencyStore {
   FutureOr<void> complete(String key, String reservationId);
 
   FutureOr<void> release(String key);
+
+  FutureOr<void> releaseFor(String reservationId);
 }

@@ -177,3 +177,10 @@ Maya's booking R101 was committed on the primary, but her refresh was read from 
 - Checks: 34 green (2 deposit tests, 2 coordinator tests that record the protocol in order).
 - With the app: Nora R8 → 201 R101; Ali R7 → 402 (he has 100, two nights cost 240); payments stopped → Maya R8 503 in 0.03 s; payments started → 201 R104. Three decisions, three payments, nothing prepared on either side.
 - Killed between the phases: see docs/two-databases.md. The decision row is what made finishing by hand safe.
+
+# P12c design notes
+
+If the hotel could keep its own money, I would move the deposit inside the hotel database: the booking and its deposit would then be one local transaction, and the saga (with its Pending state, refunds and stuck runs) would not be needed for that step.
+
+- Checks: 48 green (outbox, saga and version-vector tests).
+- Details: docs/outbox-trace.md, docs/saga-trace.md, docs/clash-report.md, docs/adr-008-sagas-and-one-database.md.
