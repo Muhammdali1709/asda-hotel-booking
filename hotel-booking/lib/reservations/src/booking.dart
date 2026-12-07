@@ -1,6 +1,19 @@
+import 'package:hotel_booking/notifications/notifications.dart';
+import 'package:hotel_booking/rooms/rooms.dart';
+
 import 'domain.dart';
-import 'notifications.dart';
-import 'stores.dart';
+
+abstract interface class ReservationStore {
+  int get count;
+
+  bool hasOverlap(Room room, DateRange stay);
+
+  void save(Reservation reservation);
+
+  Reservation? find(String id);
+
+  int countConfirmed(Room room, DateRange stay);
+}
 
 class BookingResult {
   BookingResult(
@@ -40,10 +53,23 @@ class BookingService {
 
     await Future<void>.delayed(slowStep);
 
-    final reservation = Reservation('R${101 + store.count}', guest, room, stay);
+    final reservation = Reservation(
+      'R${101 + store.count}',
+      guest,
+      room,
+      stay,
+    );
     store.save(reservation);
     try {
-      notifications.sendConfirmation(reservation);
+      notifications.sendConfirmation(
+        Confirmation(
+          reservation.id,
+          guest.email,
+          room.number,
+          stay.checkIn,
+          stay.checkOut,
+        ),
+      );
     } catch (_) {
       return BookingResult('Accepted', reservation.id, true);
     }

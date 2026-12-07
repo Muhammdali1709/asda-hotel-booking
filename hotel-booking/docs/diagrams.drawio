@@ -352,4 +352,42 @@
       </root>
     </mxGraphModel>
   </diagram>
+  <diagram id="page8" name="Modules">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="mod3" value="&lt;b&gt;rooms&lt;/b&gt;&lt;br&gt;lib/rooms/rooms.dart&lt;br&gt;Room, RoomCatalog" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="40" width="240" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="mod4" value="&lt;b&gt;reservations&lt;/b&gt;&lt;br&gt;lib/reservations/reservations.dart&lt;br&gt;BookingService, ReservationStore" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="360" y="200" width="280" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="mod5" value="&lt;b&gt;notifications&lt;/b&gt;&lt;br&gt;lib/notifications/notifications.dart&lt;br&gt;Confirmation, NotificationSender" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="720" y="40" width="280" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="mod6" value="&lt;b&gt;payments&lt;/b&gt;&lt;br&gt;lib/payments/payments.dart&lt;br&gt;PaymentService" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="720" y="360" width="240" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="mod7" value="&lt;b&gt;internal: notifications/src&lt;/b&gt;&lt;br&gt;EmailNotificationSender&lt;br&gt;SmsNotificationSender" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="720" y="520" width="260" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="mod8" value="Uses" style="html=1;endArrow=open;endFill=0;dashed=1;" edge="1" parent="1" source="mod4" target="mod3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod9" value="Uses" style="html=1;endArrow=open;endFill=0;dashed=1;" edge="1" parent="1" source="mod4" target="mod5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod10" value="Uses" style="html=1;endArrow=open;endFill=0;dashed=1;" edge="1" parent="1" source="mod4" target="mod6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod11" value="Implements" style="html=1;endArrow=block;endFill=0;dashed=1;" edge="1" parent="1" source="mod7" target="mod5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="mod12" value="Forbidden" style="html=1;endArrow=open;dashed=1;strokeColor=#cc0000;fontColor=#cc0000;" edge="1" parent="1" source="mod4" target="mod7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
 </mxfile>

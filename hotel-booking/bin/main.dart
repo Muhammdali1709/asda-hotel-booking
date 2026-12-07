@@ -1,7 +1,12 @@
-import 'package:hotel_booking/hotel_booking.dart';
+import 'package:hotel_booking/notifications/src/email.dart';
+import 'package:hotel_booking/reservations/reservations.dart';
+import 'package:hotel_booking/reservations/src/store.dart';
+import 'package:hotel_booking/rooms/rooms.dart';
+import 'package:hotel_booking/rooms/src/catalog.dart';
 
 final r7 = Room('R7', 'Standard');
 final r8 = Room('R8', 'Deluxe');
+final catalog = InMemoryRoomCatalog([r7, r8]);
 final maya = Guest('Maya', 'maya@example.com');
 final omar = Guest('Omar', 'omar@example.com');
 final nora = Guest('Nora', 'nora@example.com');
@@ -24,7 +29,7 @@ Future<void> main(List<String> args) async {
 Future<void> runDemo() async {
   final store = InMemoryReservationStore();
   final email = EmailNotificationSender();
-  final service = BookingService([r7, r8], store, email);
+  final service = BookingService(catalog.all(), store, email);
 
   print('Free rooms 12-14 Nov: ${names(service.findFreeRooms(nov(12, 14)))}');
   print(
@@ -48,7 +53,7 @@ Future<void> runDemo() async {
 Future<void> runRace() async {
   final store = InMemoryReservationStore();
   final service = BookingService(
-    [r7, r8],
+    catalog.all(),
     store,
     EmailNotificationSender(),
     slowStep: const Duration(milliseconds: 500),

@@ -1,3 +1,5 @@
+import 'package:hotel_booking/rooms/rooms.dart';
+
 class DateRange {
   DateRange(this.checkIn, this.checkOut);
 
@@ -15,20 +17,6 @@ class Guest {
 
   final String name;
   final String email;
-}
-
-class Room {
-  Room(this.number, this.type);
-
-  final String number;
-  final String type;
-
-  @override
-  bool operator ==(Object other) =>
-      other is Room && other.number == number && other.type == type;
-
-  @override
-  int get hashCode => Object.hash(number, type);
 }
 
 enum ReservationStatus { confirmed, cancelled }

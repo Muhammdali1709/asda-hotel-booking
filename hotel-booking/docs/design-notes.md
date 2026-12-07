@@ -55,3 +55,40 @@ Must stay the same:
 ## Step 7
 - Rule R6 written first as a test with `FakeNotificationSender(fail: true)`; it was red until `reserve` caught the failure and returned `Accepted R101` with `notificationFailed = true`.
 - `SmsNotificationSender` was added as a new class; `booking.dart` was not edited for it. That is the O in SOLID working.
+
+# P06 design notes
+
+## Before
+- tests: 8 passed
+- demo: the nine lines from P03
+- race: "Double booking!" (2 confirmed reservations for R7)
+
+## Modules
+
+| Module | Folder | Public contract (`<module>.dart`) | Internal code (`src/`) |
+|---|---|---|---|
+| Rooms | `lib/rooms/` | `Room`, `RoomCatalog` | `InMemoryRoomCatalog` |
+| Reservations | `lib/reservations/` | `DateRange`, `Guest`, `Reservation`, `ReservationStatus`, `ReservationStore`, `BookingResult`, `BookingService` | `InMemoryReservationStore` |
+| Payments | `lib/payments/` | `PaymentStatus`, `PaymentService` | `SimulatedPaymentService` |
+| Notifications | `lib/notifications/` | `Confirmation`, `NotificationSender` | `EmailNotificationSender`, `SmsNotificationSender` |
+
+Only `bin/main.dart` imports `src/` files: it is the wiring that picks the real catalog, store and sender.
+
+Notifications now has its own message, `Confirmation` (reservationId, guestEmail, roomNumber, checkIn, checkOut). It does not import Reservations any more, so the arrow on the context map (Reservations announces, Notifications listens) is now true in the code.
+
+## Architecture rules
+1. Reservations may use other modules only through their public contract file, never their `src/` code.
+2. Rooms depends on no other module.
+3. Payments and Notifications never depend on Reservations.
+
+`test/architecture_test.dart` reads the import lines of every file under `lib/` and checks the three rules. 8 + 3 = 11 green.
+
+## Broken on purpose
+I added `import 'package:hotel_booking/notifications/src/email.dart';` and an `EmailNotificationSender` field to `lib/reservations/src/booking.dart`. Rule 1 failed: "Reservations uses only the public contracts of other modules", with the message `lib/reservations/src/booking.dart imports package:hotel_booking/notifications/src/email.dart`. Rules 2 and 3 stayed green. I removed the two lines: 11 green again.
+
+## After
+- tests: 11 passed (8 booking tests + 3 architecture checks)
+- demo: the same nine lines
+- race: still "Double booking!"
+
+The same as Before, so moving the code into modules changed no behaviour.

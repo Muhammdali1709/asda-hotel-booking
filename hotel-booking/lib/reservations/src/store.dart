@@ -1,16 +1,7 @@
+import 'package:hotel_booking/rooms/rooms.dart';
+
+import 'booking.dart';
 import 'domain.dart';
-
-abstract interface class ReservationStore {
-  int get count;
-
-  bool hasOverlap(Room room, DateRange stay);
-
-  void save(Reservation reservation);
-
-  Reservation? find(String id);
-
-  int countConfirmed(Room room, DateRange stay);
-}
 
 class InMemoryReservationStore implements ReservationStore {
   final List<Reservation> _rows = [];

@@ -1,4 +1,8 @@
-import 'package:hotel_booking/hotel_booking.dart';
+import 'package:hotel_booking/notifications/notifications.dart';
+import 'package:hotel_booking/notifications/src/sms.dart';
+import 'package:hotel_booking/reservations/reservations.dart';
+import 'package:hotel_booking/reservations/src/store.dart';
+import 'package:hotel_booking/rooms/rooms.dart';
 import 'package:test/test.dart';
 
 final r7 = Room('R7', 'Standard');
@@ -19,9 +23,9 @@ class FakeNotificationSender implements NotificationSender {
   final List<String> sent = [];
 
   @override
-  void sendConfirmation(Reservation reservation) {
+  void sendConfirmation(Confirmation confirmation) {
     if (fail) throw StateError('The mail server is down.');
-    sent.add(reservation.id);
+    sent.add(confirmation.reservationId);
   }
 }
 
