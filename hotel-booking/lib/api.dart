@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
+import 'api_cache.dart';
 import 'reservations/reservations.dart';
 import 'rooms/rooms.dart';
 
@@ -18,6 +19,57 @@ const fields = ['guestName', 'guestEmail', 'room', 'checkIn', 'checkOut'];
 const bodyDetail =
     'The body must be JSON with guestName, guestEmail, room, checkIn and checkOut.';
 const dateDetail = 'checkIn and checkOut must be dates such as 2026-11-12.';
+
+class Stats {
+  int searches = 0;
+  int databaseQueries = 0;
+  int cacheHits = 0;
+  int cacheMisses = 0;
+
+  Map<String, int> toJson() => {
+    'searches': searches,
+    'databaseQueries': databaseQueries,
+    'cacheHits': cacheHits,
+    'cacheMisses': cacheMisses,
+  };
+}
+
+class CountingReservationStore implements ReservationStore {
+  CountingReservationStore(this._store, this._stats);
+
+  final ReservationStore _store;
+  final Stats _stats;
+
+  @override
+  FutureOr<int> get count {
+    _stats.databaseQueries++;
+    return _store.count;
+  }
+
+  @override
+  FutureOr<bool> hasOverlap(Room room, DateRange stay) {
+    _stats.databaseQueries++;
+    return _store.hasOverlap(room, stay);
+  }
+
+  @override
+  FutureOr<void> save(Reservation reservation) {
+    _stats.databaseQueries++;
+    return _store.save(reservation);
+  }
+
+  @override
+  FutureOr<Reservation?> find(String id) {
+    _stats.databaseQueries++;
+    return _store.find(id);
+  }
+
+  @override
+  FutureOr<int> countConfirmed(Room room, DateRange stay) {
+    _stats.databaseQueries++;
+    return _store.countConfirmed(room, stay);
+  }
+}
 
 Response json(int status, Object? body) => Response(
   status,
@@ -58,7 +110,12 @@ Response toHttp(BookingResult result) {
   return problem(400, 'InvalidDates', 'checkOut must be after checkIn.');
 }
 
-Handler createApi(List<Room> rooms, UnitOfWork unitOfWork) {
+Handler createApi(
+  List<Room> rooms,
+  UnitOfWork unitOfWork,
+  Stats stats,
+  AvailabilityCache cache,
+) {
   final router = Router();
 
   router.get('/openapi.yaml', (Request request) {
@@ -67,6 +124,8 @@ Handler createApi(List<Room> rooms, UnitOfWork unitOfWork) {
       headers: {'content-type': 'application/yaml'},
     );
   });
+
+  router.get('/stats', (Request request) => json(200, stats.toJson()));
 
   router.get('/rooms/availability', (Request request) async {
     final query = request.url.queryParameters;
@@ -91,7 +150,22 @@ Handler createApi(List<Room> rooms, UnitOfWork unitOfWork) {
       );
     }
 
-    final free = await unitOfWork((service) => service.findFreeRooms(stay));
+    stats.searches++;
+    final key = await cache.key(query['checkIn']!, query['checkOut']!);
+    final cached = await cache.get(key);
+    final List<Room> free;
+    if (cached != null) {
+      stats.cacheHits++;
+      final numbers = cached.split(',');
+      free = rooms.where((room) => numbers.contains(room.number)).toList();
+    } else {
+      stats.cacheMisses++;
+      free = await unitOfWork((service) => service.findFreeRooms(stay));
+      await cache.set(
+        key,
+        (free.map((room) => room.number).toList()..sort()).join(','),
+      );
+    }
     final after = query['after'] ?? '';
     final rest = free.where((room) => room.number.compareTo(after) > 0).toList()
       ..sort((a, b) => a.number.compareTo(b.number));
@@ -137,6 +211,9 @@ Handler createApi(List<Room> rooms, UnitOfWork unitOfWork) {
     final result = await unitOfWork(
       (service) => service.reserve(guest, room, DateRange(checkIn, checkOut)),
     );
+    if (result.outcome == 'Accepted') {
+      await cache.invalidate();
+    }
     return toHttp(result);
   });
 
@@ -145,6 +222,7 @@ Handler createApi(List<Room> rooms, UnitOfWork unitOfWork) {
     if (!cancelled) {
       return problem(404, 'NotFound', 'There is no confirmed reservation $id.');
     }
+    await cache.invalidate();
     return Response(204);
   });
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:hotel_booking/api.dart';
+import 'package:hotel_booking/api_cache.dart';
 import 'package:hotel_booking/notifications/src/email.dart';
 import 'package:hotel_booking/reservations/reservations.dart';
 import 'package:hotel_booking/reservations/src/store.dart';
@@ -26,16 +27,41 @@ const omar = {
   'checkOut': '2026-11-15',
 };
 
+const bothFree =
+    '{"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R7","type":"Standard"},{"number":"R8","type":"Deluxe"}],"next":null}';
+const onlyR8 =
+    '{"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R8","type":"Deluxe"}],"next":null}';
+
+class InMemoryKeyValueStore implements KeyValueStore {
+  final Map<String, String> _values = {};
+
+  @override
+  Future<String?> get(String key) async => _values[key];
+
+  @override
+  Future<void> set(String key, String value, int ttlSeconds) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> increment(String key) async {
+    _values[key] = '${int.parse(_values[key] ?? '0') + 1}';
+  }
+}
+
 Handler newApp() {
-  final service = BookingService(
-    rooms,
-    InMemoryReservationStore(),
-    EmailNotificationSender(),
-  );
+  final stats = Stats();
+  final store = CountingReservationStore(InMemoryReservationStore(), stats);
+  final service = BookingService(rooms, store, EmailNotificationSender());
   Future<T> unitOfWork<T>(
     FutureOr<T> Function(BookingService service) work,
   ) async => work(service);
-  return createApi(rooms, unitOfWork);
+  return createApi(
+    rooms,
+    unitOfWork,
+    stats,
+    AvailabilityCache(InMemoryKeyValueStore()),
+  );
 }
 
 Future<Response> send(
@@ -95,5 +121,25 @@ void main() {
     final second = await send(app, 'DELETE', '/reservations/R101');
     expect(second.statusCode, 404);
     expect(jsonDecode(await second.readAsString())['title'], 'NotFound');
+  });
+
+  test('the second search is answered by the cache', () async {
+    final app = newApp();
+    final first = await send(app, 'GET', search);
+    final second = await send(app, 'GET', search);
+    expect(await second.readAsString(), await first.readAsString());
+    expect(
+      await (await send(app, 'GET', '/stats')).readAsString(),
+      '{"searches":2,"databaseQueries":2,"cacheHits":1,"cacheMisses":1}',
+    );
+  });
+
+  test('a booking and a cancel make the next search fresh', () async {
+    final app = newApp();
+    expect(await (await send(app, 'GET', search)).readAsString(), bothFree);
+    expect((await send(app, 'POST', '/reservations', maya)).statusCode, 201);
+    expect(await (await send(app, 'GET', search)).readAsString(), onlyR8);
+    expect((await send(app, 'DELETE', '/reservations/R101')).statusCode, 204);
+    expect(await (await send(app, 'GET', search)).readAsString(), bothFree);
   });
 }

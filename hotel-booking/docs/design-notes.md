@@ -115,3 +115,13 @@ I changed the expected 409 to 201 once: the test failed with `Expected: <201> Ac
 - checks: 15 green (8 booking + 3 architecture + 4 API); demo and race print the same lines as before
 - the seven requests: all ✓ (docs/api-check.md)
 - restart check: R102 survived a restart; the database shows R101 Cancelled and R102 Confirmed
+
+# P08 design notes
+
+## Cache rule
+Booking never reads the cache: only the free-room search may be answered by Redis, every booking and cancel goes to PostgreSQL and then invalidates.
+
+## After
+- checks: 17 green (2 new cache tests)
+- measurements: no cache 2,000 queries, p95 1.3 ms; cache 2 queries, 999 hits, p95 0.9 ms
+- stale result: R7 still listed after Maya's booking without invalidation (Omar still got 409); with invalidation the third search shows R8 only

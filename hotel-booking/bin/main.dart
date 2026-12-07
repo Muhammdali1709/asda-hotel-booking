@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:hotel_booking/api.dart';
+import 'package:hotel_booking/api_cache.dart';
 import 'package:hotel_booking/notifications/src/email.dart';
 import 'package:hotel_booking/reservations/reservations.dart';
 import 'package:hotel_booking/reservations/src/postgres_store.dart';
@@ -11,6 +12,7 @@ import 'package:hotel_booking/rooms/src/catalog.dart';
 import 'package:hotel_booking/rooms/src/postgres_catalog.dart';
 import 'package:postgres/postgres.dart'
     show Endpoint, Pool, PoolSettings, SslMode;
+import 'package:redis/redis.dart' show RedisConnection;
 import 'package:shelf/shelf_io.dart';
 
 final r7 = Room('R7', 'Standard');
@@ -53,17 +55,25 @@ Future<void> runApi() async {
   ], settings: PoolSettings(sslMode: SslMode.disable));
   final rooms = await PostgresRoomCatalog(pool).all();
   final email = EmailNotificationSender();
+  final stats = Stats();
+  final redisPort = int.parse(
+    Platform.environment['HOTEL_REDIS_PORT'] ?? '6379',
+  );
+  final redis = await RedisConnection().connect('localhost', redisPort);
+  final cache = AvailabilityCache(RedisKeyValueStore(redis));
 
   Future<T> unitOfWork<T>(
     FutureOr<T> Function(BookingService service) work,
   ) async {
     final store = PostgresReservationStore(pool, rooms);
-    final result = await work(BookingService(rooms, store, email));
+    final result = await work(
+      BookingService(rooms, CountingReservationStore(store, stats), email),
+    );
     await store.saveChanges();
     return result;
   }
 
-  await serve(createApi(rooms, unitOfWork), 'localhost', 5080);
+  await serve(createApi(rooms, unitOfWork, stats, cache), 'localhost', 5080);
   print('Listening on http://localhost:5080');
 }
 
