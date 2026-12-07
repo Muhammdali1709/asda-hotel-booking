@@ -4,7 +4,11 @@ import 'dart:collection';
 import '../notifications.dart';
 
 class QueuedNotificationSender implements CountingNotificationSender {
-  QueuedNotificationSender(this._sender, {this._capacity = 10, int workers = 1}) {
+  QueuedNotificationSender(
+    this._sender, {
+    this._capacity = 10,
+    int workers = 1,
+  }) {
     _workers = List.generate(workers, (_) => _drain());
   }
 

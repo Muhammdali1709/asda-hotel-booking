@@ -24,3 +24,10 @@ CREATE TABLE reservations (
 CREATE SEQUENCE reservation_ids START 101;
 
 INSERT INTO rooms (number, type) VALUES ('R7', 'Standard'), ('R8', 'Deluxe');
+
+CREATE TABLE idempotency_keys (
+  key            text PRIMARY KEY,
+  request_hash   text NOT NULL,
+  reservation_id text,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);

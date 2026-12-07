@@ -3,10 +3,12 @@ import 'dart:convert';
 
 import 'package:hotel_booking/api.dart';
 import 'package:hotel_booking/api_cache.dart';
+import 'package:hotel_booking/api_retry.dart';
 import 'package:hotel_booking/notifications/notifications.dart';
 import 'package:hotel_booking/notifications/src/email.dart';
 import 'package:hotel_booking/notifications/src/queued.dart';
 import 'package:hotel_booking/reservations/reservations.dart';
+import 'package:hotel_booking/reservations/src/idempotency_store.dart';
 import 'package:hotel_booking/reservations/src/store.dart';
 import 'package:hotel_booking/rooms/rooms.dart';
 import 'package:shelf/shelf.dart';
@@ -55,9 +57,11 @@ Handler newApp() {
   final stats = Stats();
   final store = CountingReservationStore(InMemoryReservationStore(), stats);
   final service = BookingService(rooms, store, EmailNotificationSender());
-  Future<T> unitOfWork<T>(
-    FutureOr<T> Function(BookingService service) work,
-  ) async => work(service);
+  final keys = InMemoryIdempotencyStore();
+  Future<Response> unitOfWork(
+    FutureOr<Response> Function(BookingService service, IdempotencyStore keys)
+    work,
+  ) async => work(service, keys);
   return createApi(
     rooms,
     unitOfWork,
@@ -77,9 +81,11 @@ Handler newApp() {
     EmailNotificationSender(),
     slowStep: slowStep,
   );
-  Future<T> unitOfWork<T>(
-    FutureOr<T> Function(BookingService service) work,
-  ) async => work(service);
+  final keys = InMemoryIdempotencyStore();
+  Future<Response> unitOfWork(
+    FutureOr<Response> Function(BookingService service, IdempotencyStore keys)
+    work,
+  ) async => work(service, keys);
   return (
     handler: createApi(
       rooms,
@@ -104,14 +110,18 @@ Future<Response> send(
   String method,
   String path, [
   Object? body,
+  Map<String, String> headers = const {},
 ]) async => app(
   Request(
     method,
     Uri.parse('http://localhost$path'),
     body: body == null ? null : jsonEncode(body),
-    headers: {'content-type': 'application/json'},
+    headers: {'content-type': 'application/json', ...headers},
   ),
 );
+
+Future<Response> booking(Handler app, String key, Object body) =>
+    send(app, 'POST', '/reservations', body, {'Idempotency-Key': key});
 
 void main() {
   test('search answers 200 with the free rooms', () async {
@@ -305,5 +315,111 @@ void main() {
     expect(counts.completed, 10);
     expect(counts.queued, 0);
     expect(slow.sent, 10);
+  });
+
+  test(
+    'the same key twice makes one booking and returns the same id',
+    () async {
+      final app = newAppWithStore();
+
+      final first = await booking(app.handler, 'k-7f3a', maya);
+      final retry = await booking(app.handler, 'k-7f3a', maya);
+
+      expect(first.statusCode, 201);
+      expect(retry.statusCode, 201);
+      expect(await retry.readAsString(), await first.readAsString());
+      expect(app.store.count, 1, reason: 'the retry did not book again');
+    },
+  );
+
+  test('the same key on a different request answers 422', () async {
+    final app = newAppWithStore();
+
+    expect((await booking(app.handler, 'k-7f3a', maya)).statusCode, 201);
+    final reused = await booking(app.handler, 'k-7f3a', {
+      ...maya,
+      'room': 'R8',
+    });
+
+    expect(reused.statusCode, 422);
+    expect(
+      jsonDecode(await reused.readAsString())['title'],
+      'IdempotencyKeyReused',
+    );
+    expect(app.store.count, 1);
+  });
+
+  test('two different keys make two bookings', () async {
+    final app = newAppWithStore();
+
+    final first = await booking(app.handler, 'k-1', maya);
+    final second = await booking(app.handler, 'k-2', {...maya, 'room': 'R8'});
+
+    expect(first.statusCode, 201);
+    expect(second.statusCode, 201);
+    expect(app.store.count, 2);
+  });
+
+  test('the retry helper stops at its deadline', () async {
+    var attempts = 0;
+    var slept = 0;
+    var clock = 0;
+    void sleep(int milliseconds) {
+      slept += milliseconds;
+      clock += milliseconds;
+    }
+
+    await expectLater(
+      withBackoff<String>(
+        () {
+          attempts++;
+          throw TimeoutException('the server never answered');
+        },
+        1000,
+        wait: (ceiling) => ceiling,
+        sleep: sleep,
+        now: () => clock,
+      ),
+      throwsA(
+        isA<TimeoutException>().having(
+          (failure) => failure.message,
+          'message',
+          'the server never answered',
+        ),
+      ),
+    );
+
+    expect(
+      attempts,
+      4,
+      reason: 'waits of 100, 200, 400 fit in 1000 ms; the 800 after the fourth does not',
+    );
+    expect(slept, 700, reason: '100 + 200 + 400, and then it stopped');
+
+    attempts = 0;
+    slept = 0;
+    clock = 0;
+    await expectLater(
+      withBackoff<String>(
+        () {
+          attempts++;
+          clock += 300;
+          throw TimeoutException('the server never answered');
+        },
+        1000,
+        wait: (ceiling) => ceiling,
+        sleep: sleep,
+        now: () => clock,
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+
+    expect(
+      attempts,
+      3,
+      reason:
+          'ends at 300, 700, 1200; at 1200 the 400 ms wait would pass 1000 ms',
+    );
+    expect(slept, 300, reason: '100 + 200, and then it stopped');
   });
 }

@@ -6,6 +6,7 @@ import 'package:hotel_booking/api_cache.dart';
 import 'package:hotel_booking/notifications/src/email.dart';
 import 'package:hotel_booking/notifications/src/queued.dart';
 import 'package:hotel_booking/reservations/reservations.dart';
+import 'package:hotel_booking/reservations/src/postgres_idempotency_store.dart';
 import 'package:hotel_booking/reservations/src/postgres_store.dart';
 import 'package:hotel_booking/reservations/src/store.dart';
 import 'package:hotel_booking/rooms/rooms.dart';
@@ -14,6 +15,7 @@ import 'package:hotel_booking/rooms/src/postgres_catalog.dart';
 import 'package:postgres/postgres.dart'
     show Endpoint, Pool, PoolSettings, SslMode;
 import 'package:redis/redis.dart' show RedisConnection;
+import 'package:shelf/shelf.dart' show Response;
 import 'package:shelf/shelf_io.dart';
 
 final r7 = Room('R7', 'Standard');
@@ -77,21 +79,27 @@ Future<void> runApi() async {
             .round(),
   );
 
-  Future<T> unitOfWork<T>(
-    FutureOr<T> Function(BookingService service) work,
-  ) async {
-    final store = PostgresReservationStore(pool, rooms);
-    final result = await work(
+  Future<Response> unitOfWork(
+    FutureOr<Response> Function(BookingService service, IdempotencyStore keys)
+    work,
+  ) => pool.runTx((transaction) async {
+    final store = PostgresReservationStore(transaction, rooms);
+    final keys = PostgresIdempotencyStore(transaction);
+    final answer = await work(
       BookingService(
         rooms,
         CountingReservationStore(store, stats),
         notifications,
         slowStep: slowStep,
       ),
+      keys,
     );
     await store.saveChanges();
-    return result;
-  }
+    if (answer.statusCode < 200 || answer.statusCode >= 300) {
+      await transaction.rollback();
+    }
+    return answer;
+  });
 
   final apiPort = int.parse(Platform.environment['HOTEL_PORT'] ?? '5080');
   ProcessSignal.sigint.watch().listen((_) async {

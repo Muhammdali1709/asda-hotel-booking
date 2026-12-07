@@ -4,6 +4,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -12,8 +14,9 @@ import 'notifications/notifications.dart';
 import 'reservations/reservations.dart';
 import 'rooms/rooms.dart';
 
-typedef UnitOfWork = Future<T> Function<T>(
-  FutureOr<T> Function(BookingService service) work,
+typedef UnitOfWork = Future<Response> Function(
+  FutureOr<Response> Function(BookingService service, IdempotencyStore keys)
+  work,
 );
 
 const fields = ['guestName', 'guestEmail', 'room', 'checkIn', 'checkOut'];
@@ -99,6 +102,18 @@ DateTime? parseDate(Object? text) {
   return day != null && day.toIso8601String().startsWith(text) ? day : null;
 }
 
+String requestHash(
+  String guestName,
+  String guestEmail,
+  String room,
+  String checkIn,
+  String checkOut,
+) => md5
+    .convert(
+      utf8.encode([guestName, guestEmail, room, checkIn, checkOut].join('|')),
+    )
+    .toString();
+
 Response toHttp(BookingResult result) {
   if (result.outcome == 'Accepted') {
     return json(201, {
@@ -169,33 +184,40 @@ Handler createApi(
       );
     }
 
+    Response page(List<Room> free) {
+      final after = query['after'] ?? '';
+      final rest =
+          free.where((room) => room.number.compareTo(after) > 0).toList()
+            ..sort((a, b) => a.number.compareTo(b.number));
+      final page = rest.take(limit).toList();
+      return json(200, {
+        'checkIn': query['checkIn'],
+        'checkOut': query['checkOut'],
+        'rooms': [
+          for (final room in page) {'number': room.number, 'type': room.type},
+        ],
+        'next': rest.length > page.length ? page.last.number : null,
+      });
+    }
+
     stats.searches++;
     final key = await cache.key(query['checkIn']!, query['checkOut']!);
     final cached = await cache.get(key);
-    final List<Room> free;
     if (cached != null) {
       stats.cacheHits++;
       final numbers = cached.split(',');
-      free = rooms.where((room) => numbers.contains(room.number)).toList();
-    } else {
-      stats.cacheMisses++;
-      free = await unitOfWork((service) => service.findFreeRooms(stay));
+      return page(
+        rooms.where((room) => numbers.contains(room.number)).toList(),
+      );
+    }
+    stats.cacheMisses++;
+    return unitOfWork((service, keys) async {
+      final free = await service.findFreeRooms(stay);
       await cache.set(
         key,
         (free.map((room) => room.number).toList()..sort()).join(','),
       );
-    }
-    final after = query['after'] ?? '';
-    final rest = free.where((room) => room.number.compareTo(after) > 0).toList()
-      ..sort((a, b) => a.number.compareTo(b.number));
-    final page = rest.take(limit).toList();
-    return json(200, {
-      'checkIn': query['checkIn'],
-      'checkOut': query['checkOut'],
-      'rooms': [
-        for (final room in page) {'number': room.number, 'type': room.type},
-      ],
-      'next': rest.length > page.length ? page.last.number : null,
+      return page(free);
     });
   });
 
@@ -227,22 +249,61 @@ Handler createApi(
       body['guestName'] as String,
       body['guestEmail'] as String,
     );
-    final result = await unitOfWork(
-      (service) => service.reserve(guest, room, DateRange(checkIn, checkOut)),
+    final stay = DateRange(checkIn, checkOut);
+    final key = request.headers['idempotency-key'];
+    final hash = requestHash(
+      body['guestName'] as String,
+      body['guestEmail'] as String,
+      body['room'] as String,
+      body['checkIn'] as String,
+      body['checkOut'] as String,
     );
-    if (result.outcome == 'Accepted') {
+
+    final answer = await unitOfWork((service, keys) async {
+      if (key == null) return toHttp(await service.reserve(guest, room, stay));
+
+      final claim = await keys.claim(key, hash);
+      if (!claim.claimed) {
+        if (claim.storedHash != hash) {
+          return problem(
+            422,
+            'IdempotencyKeyReused',
+            'This key was used for a different request.',
+          );
+        }
+        return toHttp(BookingResult('Accepted', claim.storedReservationId));
+      }
+
+      final booking = await service.reserve(guest, room, stay);
+      if (booking.outcome == 'Accepted') {
+        await keys.complete(key, booking.reservationId!);
+      } else {
+        await keys.release(key);
+      }
+      return toHttp(booking);
+    });
+    if (answer.statusCode == 201) {
       await cache.invalidate();
     }
-    return toHttp(result);
+    return answer;
   });
 
   router.delete('/reservations/<id>', (Request request, String id) async {
-    final cancelled = await unitOfWork((service) => service.cancel(id));
-    if (!cancelled) {
-      return problem(404, 'NotFound', 'There is no confirmed reservation $id.');
+    final answer = await unitOfWork((service, keys) async {
+      final cancelled = await service.cancel(id);
+      if (!cancelled) {
+        return problem(
+          404,
+          'NotFound',
+          'There is no confirmed reservation $id.',
+        );
+      }
+      return Response(204);
+    });
+    if (answer.statusCode == 204) {
+      await cache.invalidate();
     }
-    await cache.invalidate();
-    return Response(204);
+    return answer;
   });
 
   return router.call;

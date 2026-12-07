@@ -149,3 +149,10 @@ Booking never reads the cache: only the free-room search may be answered by Redi
 - checks: 22 green (3 new queue tests)
 - one booking with a 1 s mail server: about 1 s inside the request, 45 ms with the queue
 - burst of 30, capacity 10: 30 × 201, 11 accepted, 19 rejected, queued ≤ 10; Ctrl+C drains all 11
+
+# P11 design notes
+
+- Step 1 test: "the same key twice makes one booking and returns the same id" POSTs Maya's booking twice with `Idempotency-Key: k-7f3a` and expects two identical 201 answers and 1 reservation. On the P10 code the second request got **409 Unavailable for Maya's own room** (the client retried after a lost answer and was told her own room was taken). I saw the same with curl against the P10 app.
+- The duplicate-key error (SQLSTATE 23505 on `idempotency_keys`) now means "this request was already made": roll back to the savepoint, read the stored `reservation_id` and `request_hash`, and answer the first booking again (201 R101), or 422 `IdempotencyKeyReused` if the hash differs.
+- With the P11 app: same key twice → 201 R101 twice; same key with Omar's R8 request → 422; a new key `k-9b21` → 201 R102. `idempotency_keys` holds k-7f3a → R101 and k-9b21 → R102, the reservations table holds exactly R101 and R102.
+- Checks: 26 green.
