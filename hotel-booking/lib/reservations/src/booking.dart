@@ -80,7 +80,7 @@ class BookingService {
       return BookingResult('Unavailable');
     }
     try {
-      notifications.sendConfirmation(
+      await notifications.sendConfirmation(
         Confirmation(
           reservation.id,
           guest.email,

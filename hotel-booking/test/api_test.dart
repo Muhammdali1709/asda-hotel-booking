@@ -3,7 +3,9 @@ import 'dart:convert';
 
 import 'package:hotel_booking/api.dart';
 import 'package:hotel_booking/api_cache.dart';
+import 'package:hotel_booking/notifications/notifications.dart';
 import 'package:hotel_booking/notifications/src/email.dart';
+import 'package:hotel_booking/notifications/src/queued.dart';
 import 'package:hotel_booking/reservations/reservations.dart';
 import 'package:hotel_booking/reservations/src/store.dart';
 import 'package:hotel_booking/rooms/rooms.dart';
@@ -88,6 +90,14 @@ Handler newApp() {
     store: store,
   );
 }
+
+Confirmation aConfirmation(int number) => Confirmation(
+  'R${101 + number}',
+  'guest$number@example.com',
+  'R7',
+  DateTime.utc(2026, 12, 1),
+  DateTime.utc(2026, 12, 2),
+);
 
 Future<Response> send(
   Handler app,
@@ -217,5 +227,83 @@ void main() {
     );
     expect(() => store.save(overlapping), throwsA(isA<OverlapRejected>()));
     expect(store.countConfirmed(rooms[0], stay), 1);
+  });
+
+  test('a booking does not wait for a slow confirmation', () async {
+    final slow = EmailNotificationSender(sendSeconds: 1);
+    final notifications = QueuedNotificationSender(
+      slow,
+      capacity: 10,
+      workers: 1,
+    );
+
+    final watch = Stopwatch()..start();
+    notifications.sendConfirmation(aConfirmation(1));
+    watch.stop();
+
+    expect(
+      watch.elapsedMilliseconds,
+      lessThan(100),
+      reason: 'handing the email to the queue must be immediate',
+    );
+    expect(slow.sent, 0, reason: 'and the email has not been sent yet');
+    expect(notifications.counts().accepted, 1);
+    await notifications.close(drain: false);
+  });
+
+  test('a burst larger than the bound is refused and counted', () async {
+    final notifications = QueuedNotificationSender(
+      EmailNotificationSender(sendSeconds: 1),
+      capacity: 10,
+      workers: 1,
+    );
+
+    for (var number = 0; number < 30; number++) {
+      notifications.sendConfirmation(aConfirmation(number));
+    }
+
+    final counts = notifications.counts();
+    expect(
+      counts.accepted + counts.rejected,
+      30,
+      reason: 'every confirmation is accounted for',
+    );
+    expect(
+      counts.queued,
+      lessThanOrEqualTo(10),
+      reason: 'the queue never grows past its bound',
+    );
+    expect(
+      counts.rejected,
+      greaterThan(0),
+      reason: 'and the bound really did refuse some',
+    );
+    final inFlight = counts.accepted - counts.completed - counts.queued;
+    expect(
+      inFlight,
+      inInclusiveRange(0, 1),
+      reason: 'at most one job per worker can be in flight',
+    );
+    await notifications.close(drain: false);
+  });
+
+  test('a drained shutdown finishes everything it accepted', () async {
+    final slow = EmailNotificationSender(sendSeconds: 0.02);
+    final notifications = QueuedNotificationSender(
+      slow,
+      capacity: 10,
+      workers: 1,
+    );
+    for (var number = 0; number < 10; number++) {
+      notifications.sendConfirmation(aConfirmation(number));
+    }
+
+    await notifications.close(drain: true);
+
+    final counts = notifications.counts();
+    expect(counts.accepted, 10);
+    expect(counts.completed, 10);
+    expect(counts.queued, 0);
+    expect(slow.sent, 10);
   });
 }

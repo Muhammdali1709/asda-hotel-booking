@@ -8,6 +8,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
 import 'api_cache.dart';
+import 'notifications/notifications.dart';
 import 'reservations/reservations.dart';
 import 'rooms/rooms.dart';
 
@@ -120,8 +121,9 @@ Handler createApi(
   List<Room> rooms,
   UnitOfWork unitOfWork,
   Stats stats,
-  AvailabilityCache cache,
-) {
+  AvailabilityCache cache, {
+  NotificationCounts Function()? notificationCounts,
+}) {
   final router = Router();
 
   router.get('/openapi.yaml', (Request request) {
@@ -131,7 +133,18 @@ Handler createApi(
     );
   });
 
-  router.get('/stats', (Request request) => json(200, stats.toJson()));
+  router.get('/stats', (Request request) {
+    final counts = notificationCounts?.call();
+    return json(200, {
+      ...stats.toJson(),
+      if (counts != null) ...{
+        'notificationsAccepted': counts.accepted,
+        'notificationsRejected': counts.rejected,
+        'notificationsCompleted': counts.completed,
+        'notificationsQueued': counts.queued,
+      },
+    });
+  });
 
   router.get('/rooms/availability', (Request request) async {
     final query = request.url.queryParameters;

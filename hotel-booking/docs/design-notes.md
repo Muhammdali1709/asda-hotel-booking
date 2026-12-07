@@ -133,3 +133,19 @@ Booking never reads the cache: only the free-room search may be answered by Redi
 - Kept: the exclusion constraint in `db/init.sql` (`btree_gist`); `PostgresReservationStore` maps 23P01 to `OverlapRejected` → 409 Unavailable.
 - Checks: 19 green (2 new: two bookings at the same moment give one reservation; the store refuses an overlapping save without the pre-check).
 - Details and costs: docs/interleaving.md and docs/adr-003-booking-concurrency.md.
+
+# P10 design notes
+
+## Which concurrency shape
+- Actor per room: rejected, nothing here needs one owner per room; the booking rule already lives in the database (ADR-003).
+- Reactive pipeline: rejected, there is only one stage after the booking (send the email).
+- Fork–join: rejected, nobody waits for the email; the request does not need its result.
+- Structured concurrency: rejected, the email must outlive the request that caused it.
+- Software transactional memory: rejected, there is no shared in-memory state to update together.
+- Kept: a bounded queue with one worker, because the email is one fire-and-forget stage that the request causes but does not own, and a bound turns overload into a counted refusal instead of growing memory.
+- What it still cannot do: survive a killed process; queued emails are lost and nothing remembers them (an outbox fixes that).
+
+## After
+- checks: 22 green (3 new queue tests)
+- one booking with a 1 s mail server: about 1 s inside the request, 45 ms with the queue
+- burst of 30, capacity 10: 30 × 201, 11 accepted, 19 rejected, queued ≤ 10; Ctrl+C drains all 11
