@@ -1,3 +1,5 @@
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
 CREATE TABLE rooms (
   number text PRIMARY KEY,
   type   text NOT NULL
@@ -11,7 +13,14 @@ CREATE TABLE reservations (
   check_in    date NOT NULL,
   check_out   date NOT NULL,
   status      text NOT NULL CHECK (status IN ('Confirmed', 'Cancelled')),
-  CHECK (check_out > check_in)
+  CHECK (check_out > check_in),
+
+  CONSTRAINT reservations_no_overlap EXCLUDE USING gist (
+    room WITH =,
+    daterange(check_in, check_out, '[)') WITH &&
+  ) WHERE (status = 'Confirmed')
 );
+
+CREATE SEQUENCE reservation_ids START 101;
 
 INSERT INTO rooms (number, type) VALUES ('R7', 'Standard'), ('R8', 'Deluxe');

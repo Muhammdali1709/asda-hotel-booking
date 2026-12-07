@@ -14,7 +14,17 @@ class InMemoryReservationStore implements ReservationStore {
       _rows.any((row) => row.blocks(room, stay));
 
   @override
-  void save(Reservation reservation) => _rows.add(reservation);
+  String nextReservationId() => 'R${101 + _rows.length}';
+
+  @override
+  void save(Reservation reservation) {
+    if (_rows.any((row) => row.blocks(reservation.room, reservation.stay))) {
+      throw OverlapRejected(
+        '${reservation.room.number} already has a confirmed reservation for these nights.',
+      );
+    }
+    _rows.add(reservation);
+  }
 
   @override
   Reservation? find(String id) {

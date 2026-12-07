@@ -4,6 +4,9 @@ import 'package:postgres/postgres.dart' hide DateRange;
 import 'booking.dart';
 import 'domain.dart';
 
+const noOverlapConstraint = 'reservations_no_overlap';
+const exclusionViolation = '23P01';
+
 const confirmedOverlaps =
     "FROM reservations WHERE room = @room AND status = 'Confirmed' "
     'AND check_in < @checkOut:date AND @checkIn:date < check_out';
@@ -27,21 +30,39 @@ class PostgresReservationStore implements ReservationStore {
       0;
 
   @override
-  Future<void> save(Reservation reservation) => _pool.execute(
-    Sql.named(
-      'INSERT INTO reservations '
-      'VALUES (@id, @name, @email, @room, @checkIn:date, @checkOut:date, @status)',
-    ),
-    parameters: {
-      'id': reservation.id,
-      'name': reservation.guest.name,
-      'email': reservation.guest.email,
-      'room': reservation.room.number,
-      'checkIn': reservation.stay.checkIn,
-      'checkOut': reservation.stay.checkOut,
-      'status': statusName(reservation.status),
-    },
-  );
+  Future<String> nextReservationId() async {
+    final rows = await _pool.execute("SELECT nextval('reservation_ids')");
+    return 'R${rows.first.first}';
+  }
+
+  @override
+  Future<void> save(Reservation reservation) async {
+    try {
+      await _pool.execute(
+        Sql.named(
+          'INSERT INTO reservations '
+          'VALUES (@id, @name, @email, @room, @checkIn:date, @checkOut:date, @status)',
+        ),
+        parameters: {
+          'id': reservation.id,
+          'name': reservation.guest.name,
+          'email': reservation.guest.email,
+          'room': reservation.room.number,
+          'checkIn': reservation.stay.checkIn,
+          'checkOut': reservation.stay.checkOut,
+          'status': statusName(reservation.status),
+        },
+      );
+    } on ServerException catch (error) {
+      if (error.code == exclusionViolation &&
+          error.constraintName == noOverlapConstraint) {
+        throw OverlapRejected(
+          '${reservation.room.number} already has a confirmed reservation for these nights.',
+        );
+      }
+      rethrow;
+    }
+  }
 
   @override
   Future<Reservation?> find(String id) async {

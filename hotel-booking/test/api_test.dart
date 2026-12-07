@@ -64,6 +64,31 @@ Handler newApp() {
   );
 }
 
+({Handler handler, InMemoryReservationStore store}) newAppWithStore({
+  Duration slowStep = Duration.zero,
+}) {
+  final stats = Stats();
+  final store = InMemoryReservationStore();
+  final service = BookingService(
+    rooms,
+    CountingReservationStore(store, stats),
+    EmailNotificationSender(),
+    slowStep: slowStep,
+  );
+  Future<T> unitOfWork<T>(
+    FutureOr<T> Function(BookingService service) work,
+  ) async => work(service);
+  return (
+    handler: createApi(
+      rooms,
+      unitOfWork,
+      stats,
+      AvailabilityCache(InMemoryKeyValueStore()),
+    ),
+    store: store,
+  );
+}
+
 Future<Response> send(
   Handler app,
   String method,
@@ -141,5 +166,56 @@ void main() {
     expect(await (await send(app, 'GET', search)).readAsString(), onlyR8);
     expect((await send(app, 'DELETE', '/reservations/R101')).statusCode, 204);
     expect(await (await send(app, 'GET', search)).readAsString(), bothFree);
+  });
+
+  test(
+    'two bookings at the same moment give the room one reservation',
+    () async {
+      final app = newAppWithStore(slowStep: const Duration(milliseconds: 300));
+      const sameStay = {
+        'guestName': 'Omar',
+        'guestEmail': 'omar@example.com',
+        'room': 'R7',
+        'checkIn': '2026-11-12',
+        'checkOut': '2026-11-14',
+      };
+
+      final answers = await Future.wait([
+        send(app.handler, 'POST', '/reservations', maya),
+        send(app.handler, 'POST', '/reservations', sameStay),
+      ]);
+
+      expect(answers.map((answer) => answer.statusCode).toList()..sort(), [
+        201,
+        409,
+      ]);
+      expect(
+        app.store.countConfirmed(
+          rooms[0],
+          DateRange(DateTime.utc(2026, 11, 12), DateTime.utc(2026, 11, 14)),
+        ),
+        1,
+      );
+    },
+  );
+
+  test('the store refuses an overlapping save even without the pre-check', () {
+    final store = InMemoryReservationStore();
+    final stay = DateRange(
+      DateTime.utc(2026, 11, 12),
+      DateTime.utc(2026, 11, 14),
+    );
+    store.save(
+      Reservation('R101', Guest('Maya', 'maya@example.com'), rooms[0], stay),
+    );
+
+    final overlapping = Reservation(
+      'R102',
+      Guest('Omar', 'omar@example.com'),
+      rooms[0],
+      DateRange(DateTime.utc(2026, 11, 13), DateTime.utc(2026, 11, 15)),
+    );
+    expect(() => store.save(overlapping), throwsA(isA<OverlapRejected>()));
+    expect(store.countConfirmed(rooms[0], stay), 1);
   });
 }

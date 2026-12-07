@@ -125,3 +125,11 @@ Booking never reads the cache: only the free-room search may be answered by Redi
 - checks: 17 green (2 new cache tests)
 - measurements: no cache 2,000 queries, p95 1.3 ms; cache 2 queries, 999 hits, p95 0.9 ms
 - stale result: R7 still listed after Maya's booking without invalidation (Omar still got 409); with invalidation the third search shows R8 only
+
+# P09 design notes
+
+- `reservation_ids` sequence: ids no longer come from counting rows, so two requests can no longer both get R101.
+- Reproduced the double booking with one instance and with two (5080 + 5081); the list store's check-and-append protects `--race` only inside one process.
+- Kept: the exclusion constraint in `db/init.sql` (`btree_gist`); `PostgresReservationStore` maps 23P01 to `OverlapRejected` → 409 Unavailable.
+- Checks: 19 green (2 new: two bookings at the same moment give one reservation; the store refuses an overlapping save without the pre-check).
+- Details and costs: docs/interleaving.md and docs/adr-003-booking-concurrency.md.

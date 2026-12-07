@@ -61,20 +61,31 @@ Future<void> runApi() async {
   );
   final redis = await RedisConnection().connect('localhost', redisPort);
   final cache = AvailabilityCache(RedisKeyValueStore(redis));
+  final slowStep = Duration(
+    milliseconds:
+        (double.parse(Platform.environment['HOTEL_SLOW_STEP'] ?? '0') * 1000)
+            .round(),
+  );
 
   Future<T> unitOfWork<T>(
     FutureOr<T> Function(BookingService service) work,
   ) async {
     final store = PostgresReservationStore(pool, rooms);
     final result = await work(
-      BookingService(rooms, CountingReservationStore(store, stats), email),
+      BookingService(
+        rooms,
+        CountingReservationStore(store, stats),
+        email,
+        slowStep: slowStep,
+      ),
     );
     await store.saveChanges();
     return result;
   }
 
-  await serve(createApi(rooms, unitOfWork, stats, cache), 'localhost', 5080);
-  print('Listening on http://localhost:5080');
+  final apiPort = int.parse(Platform.environment['HOTEL_PORT'] ?? '5080');
+  await serve(createApi(rooms, unitOfWork, stats, cache), 'localhost', apiPort);
+  print('Listening on http://localhost:$apiPort');
 }
 
 Future<void> runDemo() async {

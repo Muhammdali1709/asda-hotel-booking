@@ -47,6 +47,12 @@ class CountingReservationStore implements ReservationStore {
   }
 
   @override
+  FutureOr<String> nextReservationId() {
+    _stats.databaseQueries++;
+    return _store.nextReservationId();
+  }
+
+  @override
   FutureOr<bool> hasOverlap(Room room, DateRange stay) {
     _stats.databaseQueries++;
     return _store.hasOverlap(room, stay);
